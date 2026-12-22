@@ -5,7 +5,7 @@ import math
 
 import bmesh
 import bpy
-from bpy.props import FloatProperty, IntProperty, PointerProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty
 
 from . import analysis
 
@@ -33,6 +33,14 @@ class CreaseFlowSettings(bpy.types.PropertyGroup):
                                     description="Pasadas de limpieza antes de QuadriFlow")
     denoise_strength: FloatProperty(name="Limpieza: fuerza", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
                                     description="Cuánto se suavizan las zonas planas en cada pasada")
+    reduce_ratio: FloatProperty(name="Reducir malla", default=1.0, min=0.01, max=1.0, subtype='FACTOR',
+                                description="Trabaja sobre una copia reducida (Decimate) a esta fracción de caras. "
+                                            "1 = sin reducir. Para escaneos de cientos de miles o millones de triángulos prueba 0.1-0.3: "
+                                            "mucho más rápido y limpia ruido. En mallas ya ligeras empeora el resultado. "
+                                            "Tu objeto no cambia")
+    fit_original: BoolProperty(name="Ajustar al original", default=True,
+                               description="Pega el resultado a la superficie original (conserva el detalle). "
+                                           "Desactivado: lo pega a la copia limpia (más suave, pero derrite detalles finos)")
     timeout: IntProperty(name="Tiempo límite (s)", default=120, min=5,
                          description="Si QuadriFlow tarda más, se detiene y se reintenta con otra semilla (3 intentos). "
                                      "Súbelo para mallas muy grandes")
@@ -59,7 +67,8 @@ class CREASEFLOW_OT_analyze(bpy.types.Operator):
         scale = sum(obj.matrix_world.to_scale()) / 3
         bm = bmesh.new()
         bm.from_mesh(obj.data)
-        scores = analysis.analyze(bm, s.rays, s.distance / scale, s.iterations, s.ao_full, s.angle_full)
+        scores = analysis.analyze(bm, s.rays, s.distance / scale, s.iterations, s.ao_full, s.angle_full,
+                                  s.reduce_ratio)
         count = analysis.mark_sharp(bm, scores, s.threshold, s.min_angle)
         bm.to_mesh(obj.data)
         bm.free()
@@ -85,7 +94,8 @@ class CREASEFLOW_OT_remesh(bpy.types.Operator):
         s = context.scene.creaseflow
         obj = context.active_object
         try:
-            result = analysis.remesh(obj, s.target_faces, s.denoise_iterations, s.denoise_strength, s.timeout)
+            result = analysis.remesh(obj, s.target_faces, s.denoise_iterations, s.denoise_strength, s.timeout,
+                                     reduce_ratio=s.reduce_ratio, fit_original=s.fit_original)
         except (ValueError, RuntimeError) as err:
             self.report({'ERROR'}, str(err))
             return {'CANCELLED'}
@@ -107,6 +117,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
         layout = self.layout
         layout.use_property_split = True
 
+        layout.prop(s, "reduce_ratio")
         col = layout.column(heading="Detección")
         for name in ("rays", "distance", "iterations", "ao_full", "angle_full", "threshold", "min_angle"):
             col.prop(s, name)
@@ -114,7 +125,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
 
         layout.separator()
         col = layout.column(heading="Remallado")
-        for name in ("target_faces", "denoise_iterations", "denoise_strength", "timeout"):
+        for name in ("target_faces", "denoise_iterations", "denoise_strength", "fit_original", "timeout"):
             col.prop(s, name)
         layout.operator(CREASEFLOW_OT_remesh.bl_idname, icon='MOD_REMESH')
 

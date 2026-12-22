@@ -144,6 +144,17 @@ def test_remesh_sharp_cube():
     assert all(on_cube_edge(v.co) for e in sharp for v in e.verts), "sharp edges must sit on the cube edges"
     rb.free()
 
+    # Reduced copy + shrinkwrap onto the original: still all quads, still on the cube's edges.
+    small = analysis.remesh(obj, target_faces=1000, reduce_ratio=0.3)
+    rb = bmesh.new()
+    rb.from_mesh(small.data)
+    rb.normal_update()
+    sharp = [e for e in rb.edges if abs(e.calc_face_angle_signed(0.0)) > math.radians(30)]
+    print(f"remesh reduced: {len(small.data.polygons)} quads, {len(sharp)} sharp edges")
+    assert all(len(p.vertices) == 4 for p in small.data.polygons)
+    assert sharp and all(on_cube_edge(v.co) for e in sharp for v in e.verts)
+    rb.free()
+
     # A cube with scan-style defects: an extra face on an edge (3 faces there) and a small hole.
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=2.0)
@@ -216,9 +227,37 @@ def test_noisy_beveled_cube():
     bm.free()
 
 
+def test_reduced_dense_cube():
+    # A scan has far more verts than its shape needs and its noise comes as bumps several verts wide.
+    # Analyzing a 10% copy must find the creases at least as well, without false Sharp edges.
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=59, use_grid_fill=True)
+    sharp = [e for e in bm.edges if e.calc_face_angle(0.0) > 1.0]
+    bmesh.ops.bevel(bm, geom=sharp + list({v for e in sharp for v in e.verts}),
+                    offset=0.15, segments=1, profile=0.5, affect='EDGES')
+    bm.normal_update()
+    clean = [v.co.copy() for v in bm.verts]
+    for v in bm.verts:
+        c = v.co
+        v.co += v.normal * 0.02 * math.sin(c.x * 15 + 1) * math.sin(c.y * 15 + 2) * math.sin(c.z * 15 + 3)
+    zone = lambda co: sorted(abs(c) for c in co)[1]
+    scores = analysis.analyze(bm, rays=32, distance=0.3, reduce_ratio=0.1)
+    found = [s >= 0.5 for s, c in zip(scores, clean) if zone(c) > 0.85]
+    quiet = [s < 0.5 for s, c in zip(scores, clean) if zone(c) < 0.6]
+    analysis.mark_sharp(bm, scores)
+    bm.verts.index_update()
+    wrong = sum(1 for e in bm.edges if not e.smooth and not all(zone(clean[v.index]) >= 0.7 for v in e.verts))
+    print(f"dense cube reduced to 10%: creases found {sum(found) / len(found):.0%}, "
+          f"flat left clean {sum(quiet) / len(quiet):.0%}, {wrong} false sharp")
+    assert sum(found) / len(found) > 0.95 and sum(quiet) / len(quiet) > 0.95 and wrong == 0
+    bm.free()
+
+
 test_ao_inner_corner()
 test_angle_beveled_cube()
 test_noisy_beveled_cube()
+test_reduced_dense_cube()
 test_concave_valley()
 test_score_beveled_cube()
 test_mark_sharp_beveled_cube()

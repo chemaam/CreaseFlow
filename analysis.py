@@ -11,6 +11,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 
 def _hemisphere_dirs(count):
@@ -157,6 +158,36 @@ def repair_manifold(bm, rounds=3, max_hole=16):
     return bad_edges
 
 
+def decimate_bm(bm, ratio):
+    """A reduced copy of bm (Decimate Collapse): flat areas lose triangles first, edges survive.
+
+    Big scans (millions of triangles) make the analysis and QuadriFlow very slow, and
+    finding the main creases doesn't need every small bump. Caller frees the result.
+    """
+    mesh = bpy.data.meshes.new("_creaseflow_decimate")
+    bm.to_mesh(mesh)
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    bpy.context.scene.collection.objects.link(obj)  # the depsgraph only evaluates linked objects
+    try:
+        mod = obj.modifiers.new("Decimate", 'DECIMATE')
+        mod.ratio = ratio
+        small = bmesh.new()
+        small.from_object(obj, bpy.context.evaluated_depsgraph_get())
+    finally:
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+    return small
+
+
+def transfer_scores(src_bm, scores, dst_bm):
+    """Give each dst vertex the score of the nearest src vertex."""
+    tree = KDTree(len(src_bm.verts))
+    for i, v in enumerate(src_bm.verts):
+        tree.insert(v.co, i)
+    tree.balance()
+    return [scores[tree.find(v.co)[1]] for v in dst_bm.verts]
+
+
 def mesh_to_arrays(mesh):
     """Positions and faces as numpy arrays, to hand a mesh to another Blender process."""
     co = np.empty(len(mesh.vertices) * 3, np.float32)
@@ -207,9 +238,13 @@ def _quadriflow_isolated(obj, target_faces, timeout, tries):
                        "raise the time limit or change the target face count")
 
 
-def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, timeout=120, tries=3):
-    """Option A remesh: denoise a copy guided by crease_score, QuadriFlow it, shrinkwrap onto the clean copy.
+def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, timeout=120, tries=3,
+           reduce_ratio=1.0, fit_original=True):
+    """Option A remesh: denoise a copy guided by crease_score, QuadriFlow it, shrinkwrap the result.
 
+    reduce_ratio < 1 decimates the copy first (much faster on big scans).
+    fit_original: shrinkwrap onto the original surface (keeps detail) instead of the denoised copy
+    (smoother, but melts fine features on organic shapes).
     The original object is never modified. Returns the new object "<name>_CreaseFlow".
     """
     if "crease_score" not in obj.data.color_attributes:
@@ -217,11 +252,17 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, 
 
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    if reduce_ratio < 1.0:
+        layer = bm.verts.layers.float_color["crease_score"]
+        small = decimate_bm(bm, reduce_ratio)
+        write_score(small, transfer_scores(bm, [v[layer][0] for v in bm.verts], small))
+        bm.free()
+        bm = small
     # QuadriFlow rejects zero-area faces (stacked verts, common in scans/AI meshes) as "non-manifold".
     size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
     bmesh.ops.dissolve_degenerate(bm, dist=size * 1e-5, edges=bm.edges[:])
     repair_manifold(bm)
-    layer = bm.verts.layers.float_color["crease_score"]
+    layer = bm.verts.layers.float_color["crease_score"]  # stored in the mesh, so it survives the repairs
     denoise(bm, [v[layer][0] for v in bm.verts], denoise_iterations, denoise_strength)
     clean = bpy.data.meshes.new(obj.name + "_denoised")
     bm.to_mesh(clean)
@@ -242,7 +283,7 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, 
 
         # Stick the new verts onto the clean surface, then bake the modifier into the mesh.
         mod = result.modifiers.new("CreaseFlow Shrinkwrap", 'SHRINKWRAP')
-        mod.target = target
+        mod.target = obj if fit_original else target
         depsgraph = bpy.context.evaluated_depsgraph_get()
         applied = bpy.data.meshes.new_from_object(result.evaluated_get(depsgraph))
         old = result.data
@@ -261,10 +302,17 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, 
     return result
 
 
-def analyze(bm, rays=32, distance=1.0, iterations=2, ao_full=0.3, angle_full=math.radians(30)):
-    """Full crease analysis; writes the crease_score color attribute and returns the scores."""
-    ao = smooth(bm, vertex_ao(bm, rays, distance), iterations)
-    angles = smooth(bm, vertex_crease_angle(bm), iterations)
+def analyze(bm, rays=32, distance=1.0, iterations=2, ao_full=0.3, angle_full=math.radians(30), reduce_ratio=1.0):
+    """Full crease analysis; writes the crease_score color attribute and returns the scores.
+
+    reduce_ratio < 1 analyzes a decimated copy (far fewer rays) and copies the scores back to bm.
+    """
+    work = decimate_bm(bm, reduce_ratio) if reduce_ratio < 1.0 else bm
+    ao = smooth(work, vertex_ao(work, rays, distance), iterations)
+    angles = smooth(work, vertex_crease_angle(work), iterations)
     scores = crease_score(ao, angles, ao_full, angle_full)
+    if work is not bm:
+        scores = transfer_scores(work, scores, bm)
+        work.free()
     write_score(bm, scores)
     return scores

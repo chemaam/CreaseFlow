@@ -24,9 +24,19 @@ itself with a hard-coded 60° dihedral angle. CreaseFlow therefore uses the
 crease map to *denoise* a copy of the mesh (smoothing strongly where the
 score is low, not at all where it is high), so noise falls below 60° while
 real creases stay sharp. QuadriFlow then runs on that copy and the result
-is shrink-wrapped onto the denoised copy (not the noisy original, which would
-bring the noise back). The original object is never modified: the result is
-a new object named `<name>_CreaseFlow`.
+is shrink-wrapped onto the original surface, which keeps fine detail
+("Fit to original", on by default). Turn it off to shrink-wrap onto the
+denoised copy instead: smoother, but it melts fine features on organic
+shapes. The original object is never modified: the result is a new object
+named `<name>_CreaseFlow`.
+
+**Reduce mesh** works on a decimated copy (Decimate Collapse, which removes
+triangles in flat areas first and keeps edges). Scans have far more
+vertices than their shape needs, so 0.1–0.3 is much faster and also washes
+out noise: on a dense noisy test cube, analyzing a 10 % copy found 99 % of
+the creases against 87 % at full size. On a 1.6 M-triangle bust, 0.2 took
+22 s to analyze and 40 s to remesh to 20 000 quads. Do not reduce meshes that
+are already light: thin bevels get collapsed away.
 
 Known limit: real creases softer than 60° are not preserved by QuadriFlow.
 On a 45° bevel the new edges land near the crease (within a fraction of a
