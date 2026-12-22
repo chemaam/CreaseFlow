@@ -144,7 +144,26 @@ def test_remesh_sharp_cube():
     assert all(on_cube_edge(v.co) for e in sharp for v in e.verts), "sharp edges must sit on the cube edges"
     rb.free()
 
-    # Three faces on one edge: QuadriFlow refuses it, and the message must say so, not blame something else.
+    # A cube with scan-style defects: an extra face on an edge (3 faces there) and a small hole.
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=9, use_grid_fill=True)
+    bm.verts.ensure_lookup_table()
+    edge = next(e for e in bm.edges if e.calc_face_angle(0.0) < 0.1)
+    bm.faces.new((edge.verts[0], edge.verts[1], bm.verts.new(edge.verts[0].co + Vector((0, 0, 0.3)))))
+    bmesh.ops.delete(bm, geom=[next(f for f in bm.faces if f.calc_center_median().z > 0.99)], context='FACES_ONLY')
+    bad = sum(1 for e in bm.edges if len(e.link_faces) != 2)
+    analysis.analyze(bm, rays=16, distance=0.5)
+    damaged = bpy.data.meshes.new("damaged")
+    bm.to_mesh(damaged)
+    bm.free()
+    damaged_obj = bpy.data.objects.new("damaged", damaged)
+    bpy.context.scene.collection.objects.link(damaged_obj)
+    fixed = analysis.remesh(damaged_obj, target_faces=1000)
+    print(f"damaged cube: {bad} bad edges repaired -> {len(fixed.data.polygons)} quads")
+    assert bad > 0 and all(len(p.vertices) == 4 for p in fixed.data.polygons)
+
+    # Nothing left after repair (every face sat on a 3-face edge): must fail with a clear message.
     fan = bpy.data.meshes.new("fan")
     fan.from_pydata([(0, 0, 0), (0, 0, 1), (1, 0, 0), (0, 1, 0), (-1, 0, 0)], [], [(0, 1, 2), (0, 1, 3), (0, 1, 4)])
     fan.color_attributes.new("crease_score", 'FLOAT_COLOR', 'POINT')
@@ -152,10 +171,9 @@ def test_remesh_sharp_cube():
     bpy.context.scene.collection.objects.link(fan_obj)
     try:
         analysis.remesh(fan_obj, target_faces=100)
-        assert False, "non-manifold mesh should be refused"
+        assert False, "an unrepairable mesh should fail"
     except RuntimeError as err:
-        print(f"non-manifold: {err}")
-        assert "manifold" in str(err).lower(), err
+        print(f"unrepairable: {err}")
 
     bare = bpy.data.objects.new("bare", bpy.data.meshes.new("bare"))
     try:

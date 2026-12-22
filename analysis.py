@@ -137,6 +137,26 @@ def denoise(bm, scores, iterations=10, strength=0.5):
             v.co = co
 
 
+def repair_manifold(bm, rounds=3, max_hole=16):
+    """Make the mesh manifold for QuadriFlow: drop faces on edges shared by 3+ faces, fill the holes.
+
+    Scans and AI meshes often have a few such defects (e.g. 33 bad edges in 2.4 million),
+    and a single one makes QuadriFlow refuse the whole mesh. Returns how many bad edges it found.
+    Only small holes (up to `max_hole` edges) are filled: big openings are usually intended
+    (open bottoms, scan borders) and QuadriFlow keeps those as boundaries.
+    """
+    bad_edges = sum(1 for e in bm.edges if len(e.link_faces) != 2)
+    for _ in range(rounds):
+        bad = {f for e in bm.edges if len(e.link_faces) > 2 for f in e.link_faces}
+        bmesh.ops.delete(bm, geom=list(bad), context='FACES')
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
+        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=max_hole)
+        if all(len(e.link_faces) <= 2 for e in bm.edges):
+            break
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    return bad_edges
+
+
 def mesh_to_arrays(mesh):
     """Positions and faces as numpy arrays, to hand a mesh to another Blender process."""
     co = np.empty(len(mesh.vertices) * 3, np.float32)
@@ -200,6 +220,7 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, 
     # QuadriFlow rejects zero-area faces (stacked verts, common in scans/AI meshes) as "non-manifold".
     size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
     bmesh.ops.dissolve_degenerate(bm, dist=size * 1e-5, edges=bm.edges[:])
+    repair_manifold(bm)
     layer = bm.verts.layers.float_color["crease_score"]
     denoise(bm, [v[layer][0] for v in bm.verts], denoise_iterations, denoise_strength)
     clean = bpy.data.meshes.new(obj.name + "_denoised")

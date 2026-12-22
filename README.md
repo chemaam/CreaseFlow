@@ -32,6 +32,12 @@ Known limit: real creases softer than 60° are not preserved by QuadriFlow.
 On a 45° bevel the new edges land near the crease (within a fraction of a
 quad) but zigzag instead of following it; 90° edges are followed exactly.
 
+QuadriFlow refuses a mesh with even one non-manifold edge, which scans and
+AI meshes often have (a real 1.6 M-triangle scan had 33 bad edges in 2.4 M).
+Before remeshing, CreaseFlow repairs its working copy: faces on edges shared
+by 3+ faces are removed and small holes (up to 16 edges) are filled. Big
+openings are kept as boundaries.
+
 QuadriFlow itself sometimes never finishes (on a test cube it hung for 3 of
 6 seed / face-count combinations). CreaseFlow therefore runs it in a separate
 background Blender with a time limit, and retries with another seed up to 3
