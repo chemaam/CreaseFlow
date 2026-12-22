@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+
+id = "creaseflow"
+version = "0.1.0"
+name = "CreaseFlow"
+tagline = "Crease-guided retopology for noisy hard-surface meshes"
+maintainer = "chemaam"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Mesh", "Modeling"]

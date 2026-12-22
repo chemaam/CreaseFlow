@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run: blender -b --factory-startup --python-exit-code 1 --python tests/test_beveled_cube.py"""
+
+import math
+import os
+import sys
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import analysis  # noqa: E402
+
+
+def test_ao_inner_corner():
+    # A unit box standing on a floor grid: floor verts next to the wall are occluded, open ones are not.
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=20, y_segments=20, size=2.0)
+    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((0, 0, 0.5)))
+    ao = analysis.vertex_ao(bm, rays=64, distance=0.5)
+
+    near_wall = value_at(bm, ao, -0.6, 0.0, 0.0)
+    far_floor = value_at(bm, ao, 2.0, 2.0, 0.0)
+    box_top = value_at(bm, ao, 0.5, 0.5, 1.0)
+    print(f"AO near wall={near_wall:.2f} far floor={far_floor:.2f} box top={box_top:.2f}")
+    assert near_wall > 0.2, near_wall
+    assert far_floor == 0.0, far_floor
+    assert box_top == 0.0, box_top
+    bm.free()
+
+
+def beveled_cube():
+    """2 m cube, faces subdivided into a 0.2 m grid, outer edges beveled 0.1 m with one segment (45 degree joints)."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=9, use_grid_fill=True)
+    sharp = [e for e in bm.edges if e.calc_face_angle(0.0) > 1.0]
+    bmesh.ops.bevel(bm, geom=sharp + list({v for e in sharp for v in e.verts}),
+                    offset=0.1, segments=1, profile=0.5, affect='EDGES')
+    return bm
+
+
+def value_at(bm, values, x, y, z):
+    # value of the vertex closest to (x, y, z); values are in bm.verts order
+    return min(zip(bm.verts, values), key=lambda p: (p[0].co - Vector((x, y, z))).length)[1]
+
+
+def test_angle_beveled_cube():
+    bm = beveled_cube()
+    angles = analysis.vertex_crease_angle(bm)
+    bevel_edge = value_at(bm, angles, 1.0, 0.9, 0.0)  # where a flat face meets the bevel
+    face_center = value_at(bm, angles, 1.0, 0.0, 0.0)
+    print(f"angle bevel edge={bevel_edge:.3f} rad, face center={face_center:.3f} rad")
+    assert abs(bevel_edge - 0.785) < 0.05, bevel_edge  # 45 degrees
+    assert face_center < 0.01, face_center
+    bm.free()
+
+
+def test_concave_valley():
+    # Floor that bends up 45 degrees at x=0: an open concave fold. AO barely sees it, the angle must.
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=20, y_segments=20, size=2.0)
+    for v in bm.verts:
+        if v.co.x > 0:
+            v.co.z = v.co.x
+    angle = value_at(bm, analysis.vertex_crease_angle(bm), 0, 0, 0)
+    print(f"valley angle={angle:.3f} rad")
+    assert abs(angle - 0.785) < 0.05, angle
+    scores = analysis.analyze(bm, rays=64, distance=0.5)
+    valley, flat = value_at(bm, scores, 0, 0, 0), value_at(bm, scores, -0.8, 0, 0)
+    print(f"valley score={valley:.2f} flat score={flat:.2f}")
+    assert valley > 0.5 and flat < 0.1, (valley, flat)
+    bm.free()
+
+
+def test_score_beveled_cube():
+    bm = beveled_cube()
+    scores = analysis.analyze(bm, rays=32, distance=0.5)
+    edge, center = value_at(bm, scores, 1.0, 0.9, 0.0), value_at(bm, scores, 1.0, 0.0, 0.0)
+    print(f"cube score bevel edge={edge:.2f} face center={center:.2f}")
+    assert edge > 0.5 and center < 0.1, (edge, center)
+
+    # The score must reach the Blender mesh as a per-vertex color the viewport can show.
+    mesh = bpy.data.meshes.new("cube")
+    bm.to_mesh(mesh)
+    attr = mesh.color_attributes["crease_score"]
+    assert (attr.domain, attr.data_type) == ('POINT', 'FLOAT_COLOR'), (attr.domain, attr.data_type)
+    assert max(c.color[0] for c in attr.data) > 0.5
+    bm.free()
+
+
+def edge_at(bm, x, y, z):
+    # the edge whose midpoint is closest to (x, y, z)
+    return min(bm.edges, key=lambda e: ((e.verts[0].co + e.verts[1].co) / 2 - Vector((x, y, z))).length)
+
+
+def test_mark_sharp_beveled_cube():
+    bm = beveled_cube()
+    scores = analysis.analyze(bm, rays=32, distance=0.5)
+    count = analysis.mark_sharp(bm, scores)
+    joint = edge_at(bm, 1.0, 0.9, 0.1)        # along the face/bevel joint
+    band = edge_at(bm, 1.0, 0.8, 0.1)         # flat, but inside the high-score band
+    across = edge_at(bm, 1.0, 0.85, 0.0)      # crosses the band
+    center = edge_at(bm, 1.0, 0.0, 0.1)
+    print(f"sharp edges={count} of {len(bm.edges)}")
+    assert not joint.smooth, "joint edge should be Sharp"
+    assert band.smooth and across.smooth and center.smooth, "only the crease line should be Sharp"
+
+    mesh = bpy.data.meshes.new("cube_sharp")
+    bm.to_mesh(mesh)
+    assert sum(a.value for a in mesh.attributes["sharp_edge"].data) == count
+    bm.free()
+
+
+def test_remesh_sharp_cube():
+    # 90 degree edges: above QuadriFlow's fixed 60 degree sharp angle, so they must survive exactly.
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=9, use_grid_fill=True)
+    analysis.analyze(bm, rays=32, distance=0.5)
+    mesh = bpy.data.meshes.new("sharp_cube")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new("sharp_cube", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    faces_before, objects_before = len(mesh.polygons), len(bpy.data.objects)
+
+    result = analysis.remesh(obj, target_faces=2000)
+
+    polys = result.data.polygons
+    assert all(len(p.vertices) == 4 for p in polys), "result should be all quads"
+    assert len(mesh.polygons) == faces_before, "original must stay untouched"
+    assert len(bpy.data.objects) == objects_before + 1, "only the result object should be added"
+
+    rb = bmesh.new()
+    rb.from_mesh(result.data)
+    rb.normal_update()
+    on_cube_edge = lambda co: sorted(abs(c) for c in co)[1] > 0.99  # two coords at +-1
+    sharp = [e for e in rb.edges if abs(e.calc_face_angle_signed(0.0)) > math.radians(30)]
+    print(f"remesh: {len(polys)} quads, {len(sharp)} sharp edges")
+    assert len(sharp) > 150, len(sharp)  # 12 edges of 2 m with ~0.11 m quads
+    assert all(on_cube_edge(v.co) for e in sharp for v in e.verts), "sharp edges must sit on the cube edges"
+    rb.free()
+
+    bare = bpy.data.objects.new("bare", bpy.data.meshes.new("bare"))
+    try:
+        analysis.remesh(bare)
+        assert False, "remesh without analysis should fail"
+    except ValueError:
+        pass
+
+
+test_ao_inner_corner()
+test_angle_beveled_cube()
+test_concave_valley()
+test_score_beveled_cube()
+test_mark_sharp_beveled_cube()
+test_remesh_sharp_cube()
+print("OK")

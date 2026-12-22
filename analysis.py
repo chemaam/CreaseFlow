@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Crease analysis and remeshing. No UI code here, so it runs in background mode."""
+
+import math
+
+import bmesh
+import bpy
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+
+def _hemisphere_dirs(count):
+    """Evenly spread, cosine-weighted directions around +Z (Fibonacci spiral)."""
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    dirs = []
+    for i in range(count):
+        u = (i + 0.5) / count
+        r = math.sqrt(u)
+        phi = i * golden
+        dirs.append(Vector((r * math.cos(phi), r * math.sin(phi), math.sqrt(1.0 - u))))
+    return dirs
+
+
+def vertex_ao(bm, rays=32, distance=1.0):
+    """Ambient occlusion per vertex: 0 = fully open, 1 = fully enclosed.
+
+    Works in the mesh's local space, so `distance` is in local units.
+    """
+    # shortcut: pure-Python loop (verts * rays ray casts); fine up to ~100k verts, move to numpy/batched if too slow.
+    bm.normal_update()
+    tree = BVHTree.FromBMesh(bm)
+    dirs = _hemisphere_dirs(rays)
+    eps = distance * 1e-4  # lift ray start off the surface so it doesn't hit its own faces
+    ao = []
+    for v in bm.verts:
+        n = v.normal
+        if n.length_squared == 0.0:
+            ao.append(0.0)
+            continue
+        rot = n.to_track_quat('Z', 'Y')  # rotates +Z onto the vertex normal
+        origin = v.co + n * eps
+        hits = sum(1 for d in dirs if tree.ray_cast(origin, rot @ d, distance)[0] is not None)
+        ao.append(hits / rays)
+    return ao
+
+
+def vertex_crease_angle(bm):
+    """Crease angle per vertex, in radians: the largest dihedral angle among its edges.
+
+    Convex and concave both count (AO alone barely sees open concave folds, e.g. 0.08 at 45 degrees).
+    0 = flat, pi/2 = a 90 degree edge. Edges with other than two faces count as 0.
+    """
+    bm.normal_update()  # dihedral angles read face normals, which go stale when verts move
+    angles = [0.0] * len(bm.verts)
+    bm.verts.index_update()
+    for e in bm.edges:
+        angle = abs(e.calc_face_angle_signed(0.0))
+        for v in e.verts:
+            if angle > angles[v.index]:
+                angles[v.index] = angle
+    return angles
+
+
+def _neighbors(bm):
+    bm.verts.index_update()
+    return [[e.other_vert(v).index for e in v.link_edges] for v in bm.verts]
+
+
+def smooth(bm, values, iterations):
+    """Average each value with its edge neighbours, `iterations` times, to wash out scan noise."""
+    neighbors = _neighbors(bm)
+    for _ in range(iterations):
+        values = [(values[i] + sum(values[j] for j in nb)) / (1 + len(nb))
+                  for i, nb in enumerate(neighbors)]
+    return values
+
+
+def crease_score(ao, angles, ao_full, angle_full):
+    """0-1 per vertex: the stronger of the two cues, occlusion (grooves, gaps) and crease angle.
+
+    ao_full: AO value that already counts as a full crease.
+    angle_full: crease angle (radians) that already counts as a full crease.
+    """
+    return [min(1.0, max(a / ao_full, c / angle_full)) for a, c in zip(ao, angles)]
+
+
+def write_score(bm, scores, name="crease_score"):
+    """Store the score as a grey vertex color (white = crease) so it shows in the viewport."""
+    layer = bm.verts.layers.float_color.get(name) or bm.verts.layers.float_color.new(name)
+    for v, s in zip(bm.verts, scores):
+        v[layer] = (s, s, s, 1.0)
+
+
+def mark_sharp(bm, scores, threshold=0.5, min_angle=math.radians(20)):
+    """Mark edges Sharp where both ends score >= threshold and the edge itself bends >= min_angle.
+
+    The smoothed score finds the crease *area* (noise-proof, but a few verts wide);
+    the edge's own angle picks the actual line inside that area.
+    Replaces every existing Sharp mark on the mesh. Returns how many edges were marked.
+    """
+    bm.normal_update()
+    bm.verts.index_update()
+    count = 0
+    for e in bm.edges:
+        v1, v2 = e.verts
+        sharp = (min(scores[v1.index], scores[v2.index]) >= threshold
+                 and abs(e.calc_face_angle_signed(0.0)) >= min_angle)
+        e.smooth = not sharp
+        count += sharp
+    return count
+
+
+def denoise(bm, scores, iterations=10, strength=0.5):
+    """Move each vertex toward its neighbours' average, weighted by (1 - score).
+
+    Flat/noisy areas (score 0) get smoothed, creases (score 1) stay put, so noise
+    drops under QuadriFlow's fixed 60 degree sharp-detection angle while real edges don't.
+    """
+    neighbors = _neighbors(bm)
+    verts = list(bm.verts)
+    for _ in range(iterations):
+        new = []
+        for v, nb, s in zip(verts, neighbors, scores):
+            if not nb:
+                new.append(v.co.copy())
+                continue
+            avg = sum((verts[j].co for j in nb), Vector()) / len(nb)
+            new.append(v.co.lerp(avg, strength * (1.0 - s)))
+        for v, co in zip(verts, new):
+            v.co = co
+
+
+def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5):
+    """Option A remesh: denoise a copy guided by crease_score, QuadriFlow it, shrinkwrap onto the clean copy.
+
+    The original object is never modified. Returns the new object "<name>_CreaseFlow".
+    """
+    if "crease_score" not in obj.data.color_attributes:
+        raise ValueError("Run the crease analysis first (no 'crease_score' attribute)")
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    layer = bm.verts.layers.float_color["crease_score"]
+    denoise(bm, [v[layer][0] for v in bm.verts], denoise_iterations, denoise_strength)
+    clean = bpy.data.meshes.new(obj.name + "_denoised")
+    bm.to_mesh(clean)
+    bm.free()
+
+    collection = obj.users_collection[0]
+    target = bpy.data.objects.new(clean.name, clean)
+    result = bpy.data.objects.new(obj.name + "_CreaseFlow", clean.copy())
+    for o in (target, result):
+        o.matrix_world = obj.matrix_world
+        collection.objects.link(o)
+
+    try:
+        faces_before = len(result.data.polygons)
+        with bpy.context.temp_override(object=result, active_object=result,
+                                       selected_objects=[result], selected_editable_objects=[result]):
+            bpy.ops.object.quadriflow_remesh(target_faces=target_faces, mode='FACES',
+                                             use_preserve_sharp=True, use_preserve_boundary=True,
+                                             use_mesh_symmetry=False)
+        quads = sum(len(p.vertices) == 4 for p in result.data.polygons)
+        if quads < 0.9 * len(result.data.polygons) or len(result.data.polygons) == faces_before:
+            raise RuntimeError("QuadriFlow failed: the mesh must be manifold with consistent normals")
+
+        # Stick the new verts onto the clean surface, then bake the modifier into the mesh.
+        mod = result.modifiers.new("CreaseFlow Shrinkwrap", 'SHRINKWRAP')
+        mod.target = target
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        applied = bpy.data.meshes.new_from_object(result.evaluated_get(depsgraph))
+        old = result.data
+        result.modifiers.remove(mod)
+        result.data = applied
+        applied.name = result.name
+        bpy.data.meshes.remove(old)
+    except Exception:
+        mesh = result.data  # don't leave a half-made object behind
+        bpy.data.objects.remove(result)
+        bpy.data.meshes.remove(mesh)
+        raise
+    finally:
+        bpy.data.objects.remove(target)
+        bpy.data.meshes.remove(clean)
+    return result
+
+
+def analyze(bm, rays=32, distance=1.0, iterations=2, ao_full=0.3, angle_full=math.radians(30)):
+    """Full crease analysis; writes the crease_score color attribute and returns the scores."""
+    ao = smooth(bm, vertex_ao(bm, rays, distance), iterations)
+    angles = smooth(bm, vertex_crease_angle(bm), iterations)
+    scores = crease_score(ao, angles, ao_full, angle_full)
+    write_score(bm, scores)
+    return scores
