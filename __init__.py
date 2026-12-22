@@ -33,6 +33,9 @@ class CreaseFlowSettings(bpy.types.PropertyGroup):
                                     description="Pasadas de limpieza antes de QuadriFlow")
     denoise_strength: FloatProperty(name="Limpieza: fuerza", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
                                     description="Cuánto se suavizan las zonas planas en cada pasada")
+    timeout: IntProperty(name="Tiempo límite (s)", default=120, min=5,
+                         description="Si QuadriFlow tarda más, se detiene y se reintenta con otra semilla (3 intentos). "
+                                     "Súbelo para mallas muy grandes")
 
 
 def _mesh_object_poll(context):
@@ -82,7 +85,7 @@ class CREASEFLOW_OT_remesh(bpy.types.Operator):
         s = context.scene.creaseflow
         obj = context.active_object
         try:
-            result = analysis.remesh(obj, s.target_faces, s.denoise_iterations, s.denoise_strength)
+            result = analysis.remesh(obj, s.target_faces, s.denoise_iterations, s.denoise_strength, s.timeout)
         except (ValueError, RuntimeError) as err:
             self.report({'ERROR'}, str(err))
             return {'CANCELLED'}
@@ -111,7 +114,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
 
         layout.separator()
         col = layout.column(heading="Remallado")
-        for name in ("target_faces", "denoise_iterations", "denoise_strength"):
+        for name in ("target_faces", "denoise_iterations", "denoise_strength", "timeout"):
             col.prop(s, name)
         layout.operator(CREASEFLOW_OT_remesh.bl_idname, icon='MOD_REMESH')
 

@@ -18,6 +18,7 @@ possible a small mesh (or a screenshot of the crease map) that shows it.
   blender -b --factory-startup --python-exit-code 1 --python tests/test_beveled_cube.py
   blender -b --factory-startup --python-exit-code 1 --python tests/test_addon.py
   blender -b --factory-startup --python-exit-code 1 --python tests/test_projection.py
+  blender -b --factory-startup --python-exit-code 1 --python tests/test_quadriflow_hang.py   # slow, ~1 min
   ```
 
 - By contributing you agree your code is licensed under GPL-3.0-or-later.

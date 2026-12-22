@@ -11,3 +11,6 @@ blender_version_min = "4.2.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Mesh", "Modeling"]
+
+[permissions]
+files = "Temporary mesh files to run QuadriFlow in a separate Blender"

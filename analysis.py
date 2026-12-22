@@ -2,9 +2,13 @@
 """Crease analysis and remeshing. No UI code here, so it runs in background mode."""
 
 import math
+import os
+import subprocess
+import tempfile
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
@@ -133,7 +137,51 @@ def denoise(bm, scores, iterations=10, strength=0.5):
             v.co = co
 
 
-def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5):
+def mesh_to_arrays(mesh):
+    """Positions and faces as numpy arrays, to hand a mesh to another Blender process."""
+    co = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.vertices.foreach_get("co", co)
+    corners = np.empty(len(mesh.loops), np.int32)
+    mesh.loops.foreach_get("vertex_index", corners)
+    sizes = np.empty(len(mesh.polygons), np.int32)
+    mesh.polygons.foreach_get("loop_total", sizes)
+    return {"co": co, "corners": corners, "sizes": sizes}
+
+
+def mesh_from_arrays(name, data):
+    faces = np.split(data["corners"], np.cumsum(data["sizes"])[:-1]) if len(data["sizes"]) else []
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(data["co"].reshape(-1, 3).tolist(), [], [f.tolist() for f in faces])
+    return mesh
+
+
+def _quadriflow_isolated(obj, target_faces, timeout, tries):
+    """QuadriFlow in a separate background Blender: it sometimes never finishes, and an
+    in-process call can't be stopped. Kill it after `timeout` seconds and retry with the next seed.
+    Replaces obj.data with the result."""
+    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "quadriflow_worker.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = os.path.join(tmp, "in.npz"), os.path.join(tmp, "out.npz")
+        np.savez(src, **mesh_to_arrays(obj.data))
+        for seed in range(tries):
+            cmd = [bpy.app.binary_path, "-b", "--factory-startup", "--python-exit-code", "3",
+                   "--python", worker, "--", src, dst, str(target_faces), str(seed)]
+            try:
+                proc = subprocess.run(cmd, timeout=timeout, capture_output=True)
+            except subprocess.TimeoutExpired:  # run() has already killed the hung Blender
+                continue
+            if proc.returncode != 0:  # a refusal is not seed-dependent, so don't retry
+                raise RuntimeError("QuadriFlow failed: the mesh must be manifold with consistent normals")
+            with np.load(dst) as data:
+                new = mesh_from_arrays(obj.data.name, data)
+            old, obj.data = obj.data, new
+            bpy.data.meshes.remove(old)
+            return
+    raise RuntimeError(f"QuadriFlow did not finish in {tries} tries of {timeout} s: "
+                       "raise the time limit or change the target face count")
+
+
+def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, timeout=120, tries=3):
     """Option A remesh: denoise a copy guided by crease_score, QuadriFlow it, shrinkwrap onto the clean copy.
 
     The original object is never modified. Returns the new object "<name>_CreaseFlow".
@@ -160,14 +208,9 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5):
         collection.objects.link(o)
 
     try:
-        faces_before = len(result.data.polygons)
-        with bpy.context.temp_override(object=result, active_object=result,
-                                       selected_objects=[result], selected_editable_objects=[result]):
-            bpy.ops.object.quadriflow_remesh(target_faces=target_faces, mode='FACES',
-                                             use_preserve_sharp=True, use_preserve_boundary=True,
-                                             use_mesh_symmetry=False)
+        _quadriflow_isolated(result, target_faces, timeout, tries)
         quads = sum(len(p.vertices) == 4 for p in result.data.polygons)
-        if quads < 0.9 * len(result.data.polygons) or len(result.data.polygons) == faces_before:
+        if quads < 0.9 * len(result.data.polygons):
             raise RuntimeError("QuadriFlow failed: the mesh must be manifold with consistent normals")
 
         # Stick the new verts onto the clean surface, then bake the modifier into the mesh.

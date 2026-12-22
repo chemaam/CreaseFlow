@@ -32,9 +32,10 @@ Known limit: real creases softer than 60° are not preserved by QuadriFlow.
 On a 45° bevel the new edges land near the crease (within a fraction of a
 quad) but zigzag instead of following it; 90° edges are followed exactly.
 
-Known issue: QuadriFlow itself sometimes never finishes. On a test cube it
-hung for 3 of 6 seed / face-count combinations, freezing Blender. Save your
-file before remeshing.
+QuadriFlow itself sometimes never finishes (on a test cube it hung for 3 of
+6 seed / face-count combinations). CreaseFlow therefore runs it in a separate
+background Blender with a time limit, and retries with another seed up to 3
+times, so your Blender never freezes for good. Blender waits while it runs.
 
 ## Status
 
