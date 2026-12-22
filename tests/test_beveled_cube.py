@@ -3,6 +3,7 @@
 
 import math
 import os
+import random
 import sys
 
 import bmesh
@@ -66,7 +67,7 @@ def test_concave_valley():
             v.co.z = v.co.x
     angle = value_at(bm, analysis.vertex_crease_angle(bm), 0, 0, 0)
     print(f"valley angle={angle:.3f} rad")
-    assert abs(angle - 0.785) < 0.05, angle
+    assert abs(angle + 0.785) < 0.05, angle  # -45 degrees: concave keeps its sign
     scores = analysis.analyze(bm, rays=64, distance=0.5)
     valley, flat = value_at(bm, scores, 0, 0, 0), value_at(bm, scores, -0.8, 0, 0)
     print(f"valley score={valley:.2f} flat score={flat:.2f}")
@@ -151,8 +152,42 @@ def test_remesh_sharp_cube():
         pass
 
 
+def test_noisy_beveled_cube():
+    # Photogrammetry-like noise: every vertex pushed up to +-2 cm along its normal, on a 10 cm grid.
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=19, use_grid_fill=True)
+    sharp = [e for e in bm.edges if e.calc_face_angle(0.0) > 1.0]
+    # 15 cm, not 10: a 10 cm bevel lands exactly on the next grid row and makes zero-area faces
+    bmesh.ops.bevel(bm, geom=sharp + list({v for e in sharp for v in e.verts}),
+                    offset=0.15, segments=1, profile=0.5, affect='EDGES')
+    bm.normal_update()
+    clean = [v.co.copy() for v in bm.verts]
+    rng = random.Random(1)
+    for v in bm.verts:
+        v.co += v.normal * rng.uniform(-0.02, 0.02)
+
+    # second-largest |coordinate| of the clean position: 0.85+ = on a bevel, under 0.6 = well inside a face
+    zone = lambda co: sorted(abs(c) for c in co)[1]
+    near_crease = lambda co: zone(co) >= 0.7  # noise may pick the parallel edge one or two rows over
+    flat = lambda co: zone(co) < 0.6
+    scores = analysis.analyze(bm, rays=32, distance=0.3)
+    found = [s >= 0.5 for s, c in zip(scores, clean) if zone(c) > 0.85]
+    quiet = [s < 0.5 for s, c in zip(scores, clean) if flat(c)]
+    count = analysis.mark_sharp(bm, scores)
+    bm.verts.index_update()
+    wrong = sum(1 for e in bm.edges if not e.smooth and not all(near_crease(clean[v.index]) for v in e.verts))
+    print(f"noisy cube: creases found {sum(found) / len(found):.0%}, flat left clean {sum(quiet) / len(quiet):.0%}, "
+          f"sharp {count} ({wrong} away from creases)")
+    assert sum(found) / len(found) > 0.95
+    assert sum(quiet) / len(quiet) > 0.95
+    assert wrong == 0, wrong
+    bm.free()
+
+
 test_ao_inner_corner()
 test_angle_beveled_cube()
+test_noisy_beveled_cube()
 test_concave_valley()
 test_score_beveled_cube()
 test_mark_sharp_beveled_cube()

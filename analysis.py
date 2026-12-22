@@ -45,18 +45,20 @@ def vertex_ao(bm, rays=32, distance=1.0):
 
 
 def vertex_crease_angle(bm):
-    """Crease angle per vertex, in radians: the largest dihedral angle among its edges.
+    """Signed crease angle per vertex, in radians: its edge angle of largest magnitude.
 
-    Convex and concave both count (AO alone barely sees open concave folds, e.g. 0.08 at 45 degrees).
-    0 = flat, pi/2 = a 90 degree edge. Edges with other than two faces count as 0.
+    + convex, - concave (AO alone barely sees open concave folds, e.g. 0.08 at 45 degrees).
+    Keep the sign until after smoothing: scan noise flips sign at random and averages out,
+    a real crease keeps one sign along its length. An absolute value would never average out.
+    Edges with other than two faces count as 0.
     """
     bm.normal_update()  # dihedral angles read face normals, which go stale when verts move
     angles = [0.0] * len(bm.verts)
     bm.verts.index_update()
     for e in bm.edges:
-        angle = abs(e.calc_face_angle_signed(0.0))
+        angle = e.calc_face_angle_signed(0.0)
         for v in e.verts:
-            if angle > angles[v.index]:
+            if abs(angle) > abs(angles[v.index]):
                 angles[v.index] = angle
     return angles
 
@@ -80,8 +82,9 @@ def crease_score(ao, angles, ao_full, angle_full):
 
     ao_full: AO value that already counts as a full crease.
     angle_full: crease angle (radians) that already counts as a full crease.
+    angles may be signed (see vertex_crease_angle); only their size counts here.
     """
-    return [min(1.0, max(a / ao_full, c / angle_full)) for a, c in zip(ao, angles)]
+    return [min(1.0, max(a / ao_full, abs(c) / angle_full)) for a, c in zip(ao, angles)]
 
 
 def write_score(bm, scores, name="crease_score"):
@@ -140,6 +143,9 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5):
 
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    # QuadriFlow rejects zero-area faces (stacked verts, common in scans/AI meshes) as "non-manifold".
+    size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
+    bmesh.ops.dissolve_degenerate(bm, dist=size * 1e-5, edges=bm.edges[:])
     layer = bm.verts.layers.float_color["crease_score"]
     denoise(bm, [v[layer][0] for v in bm.verts], denoise_iterations, denoise_strength)
     clean = bpy.data.meshes.new(obj.name + "_denoised")
