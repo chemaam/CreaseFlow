@@ -144,6 +144,19 @@ def test_remesh_sharp_cube():
     assert all(on_cube_edge(v.co) for e in sharp for v in e.verts), "sharp edges must sit on the cube edges"
     rb.free()
 
+    # Three faces on one edge: QuadriFlow refuses it, and the message must say so, not blame something else.
+    fan = bpy.data.meshes.new("fan")
+    fan.from_pydata([(0, 0, 0), (0, 0, 1), (1, 0, 0), (0, 1, 0), (-1, 0, 0)], [], [(0, 1, 2), (0, 1, 3), (0, 1, 4)])
+    fan.color_attributes.new("crease_score", 'FLOAT_COLOR', 'POINT')
+    fan_obj = bpy.data.objects.new("fan", fan)
+    bpy.context.scene.collection.objects.link(fan_obj)
+    try:
+        analysis.remesh(fan_obj, target_faces=100)
+        assert False, "non-manifold mesh should be refused"
+    except RuntimeError as err:
+        print(f"non-manifold: {err}")
+        assert "manifold" in str(err).lower(), err
+
     bare = bpy.data.objects.new("bare", bpy.data.meshes.new("bare"))
     try:
         analysis.remesh(bare)

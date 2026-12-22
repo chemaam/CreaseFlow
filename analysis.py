@@ -170,8 +170,14 @@ def _quadriflow_isolated(obj, target_faces, timeout, tries):
                 proc = subprocess.run(cmd, timeout=timeout, capture_output=True)
             except subprocess.TimeoutExpired:  # run() has already killed the hung Blender
                 continue
-            if proc.returncode != 0:  # a refusal is not seed-dependent, so don't retry
-                raise RuntimeError("QuadriFlow failed: the mesh must be manifold with consistent normals")
+            if proc.returncode != 0:  # not seed-dependent, so don't retry
+                log = (proc.stdout + proc.stderr).decode(errors="replace").splitlines()
+                if any("QuadriFlow refused" in line for line in log):
+                    reason = next((l for l in log if "QuadriFlow:" in l), "").split("QuadriFlow:")[-1].strip()
+                    raise RuntimeError(f"QuadriFlow refused the mesh: {reason or 'it must be manifold'}. "
+                                       "Check Select > All by Trait > Non Manifold")
+                errors = [l for l in log if "Error" in l] or log[-1:]
+                raise RuntimeError(f"QuadriFlow worker failed (exit {proc.returncode}): {' | '.join(errors[-2:])}")
             with np.load(dst) as data:
                 new = mesh_from_arrays(obj.data.name, data)
             old, obj.data = obj.data, new
@@ -211,7 +217,7 @@ def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, 
         _quadriflow_isolated(result, target_faces, timeout, tries)
         quads = sum(len(p.vertices) == 4 for p in result.data.polygons)
         if quads < 0.9 * len(result.data.polygons):
-            raise RuntimeError("QuadriFlow failed: the mesh must be manifold with consistent normals")
+            raise RuntimeError(f"QuadriFlow returned only {quads} quads of {len(result.data.polygons)} faces")
 
         # Stick the new verts onto the clean surface, then bake the modifier into the mesh.
         mod = result.modifiers.new("CreaseFlow Shrinkwrap", 'SHRINKWRAP')
