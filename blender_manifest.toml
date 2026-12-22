@@ -14,3 +14,6 @@ tags = ["Mesh", "Modeling"]
 
 [permissions]
 files = "Temporary mesh files to run QuadriFlow in a separate Blender"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/*.zip"]
