@@ -5,6 +5,7 @@ import math
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
@@ -155,6 +156,51 @@ def decimate_bm(bm, ratio):
         bpy.data.objects.remove(obj)
         bpy.data.meshes.remove(mesh)
     return small
+
+
+def clean_noise(co, tris, strength=1.0, rounds=15, steps=20, spread=0.35):
+    """The vertices `co` of a triangle mesh with the scan noise flattened and the sharp edges kept.
+
+    Each face takes the direction of the neighbours that face almost the same way; the ones across a ridge do not,
+    so they do not mix. Then the vertices move until the faces look in those directions.
+    To judge a direction in spite of the noise, each face looks at the calmest group of faces around its corners.
+    strength: 0 leaves the mesh as it is, 1 cleans it completely. Fine bevels look like noise and get flattened too.
+    """
+    def total(index, values, count):
+        return np.stack([np.bincount(index, column, count) for column in values.T], 1)
+
+    def unit(vectors):
+        return vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-30)
+
+    count, corners = len(tris), tris.ravel()
+    face = np.repeat(np.arange(count), 3)
+    uses = np.bincount(corners, minlength=len(co))
+    # Every pair of faces that share a vertex.
+    # shortcut: skips vertices with over 64 faces (pairs grow with the square), so a fan pairs only side by side.
+    around, first = face[np.argsort(corners, kind='stable')], np.cumsum(uses) - uses
+    busy = np.where(uses > 64, 0, uses)[corners]
+    one = np.repeat(face, busy)
+    step = np.arange(len(one)) - np.repeat(np.cumsum(busy) - busy, busy)
+    pairs = np.unique(one * count + around[np.repeat(first[corners], busy) + step])
+    one, other = pairs // count, pairs % count
+
+    points = co[tris]
+    normals = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+    area = np.linalg.norm(normals, axis=1) / 2
+    normals, middle = unit(normals), points.mean(1)
+    apart = ((middle[one] - middle[other]) ** 2).sum(1)
+    near = np.exp(-apart / max(2 * np.sqrt(apart).mean() ** 2, 1e-30)) * area[other]
+    for _ in range(rounds):
+        group = total(corners, (normals * area[:, None])[face], len(co))
+        calm = np.linalg.norm(group, axis=1) / np.maximum(np.bincount(corners, area[face], len(co)), 1e-30)
+        guide = unit(group[tris[np.arange(count), calm[tris].argmax(1)]])
+        alike = np.exp(-((guide[one] - guide[other]) ** 2).sum(1) / (2 * spread ** 2))
+        normals = unit(total(one, normals[other] * (near * alike)[:, None], count))
+    clean = co.copy()
+    for _ in range(steps):
+        height = ((clean[tris].mean(1)[face] - clean[corners]) * normals[face]).sum(1)
+        clean += total(corners, normals[face] * height[:, None], len(co)) / np.maximum(uses, 1)[:, None]
+    return co + strength * (clean - co)
 
 
 def transfer_scores(src_bm, scores, dst_bm):

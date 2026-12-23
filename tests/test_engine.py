@@ -545,18 +545,74 @@ def test_job_cancel():
     assert not os.path.exists(job.folder), "Windows does not let it go while an engine is still running there"
 
 
-def test_noisy_cube():
-    """Scan-like noise (a tenth of the source edges) must not lose the 90 degree edges."""
+def noisy_cube(amount):
+    """A cube of size 2 with 90 degree edges and edges of about 0.033, and noise of that size on it."""
     bm = cube()
     bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=60, use_grid_fill=True)
     bm.normal_update()
-    noise = np.random.default_rng(3).normal(0, 0.004, len(bm.verts))
-    for v, normal, amount in zip(bm.verts, [v.normal.copy() for v in bm.verts], noise):
-        v.co += normal * float(amount)
-    verts, faces = polygons(engine.remesh(to_object(bm), 2000))
+    noise = np.random.default_rng(3).normal(0, amount, len(bm.verts))
+    for v, normal, push in zip(bm.verts, [v.normal.copy() for v in bm.verts], noise):
+        v.co += normal * float(push)
+    return bm
+
+
+def noisy_coverage(amount, clean):
+    verts, faces = polygons(engine.remesh(to_object(noisy_cube(amount)), 2000, clean=clean))
     coverage = quality.ridge_coverage(verts, faces, [np.array(e, float) for e in shapes.cube_edges()], math.sqrt(24 / len(faces)))
-    print("noisy cube", len(faces), "faces, true edges covered", round(coverage, 3))
-    assert coverage > 0.9
+    print("noisy cube", amount, clean, len(faces), "faces, true edges covered", round(coverage, 3))
+    return coverage
+
+
+def test_noisy_cube():
+    """Scan-like noise (a tenth of the source edges) must not lose the 90 degree edges."""
+    assert noisy_coverage(0.004, 0.0) > 0.9
+
+
+def test_very_noisy_cube():
+    """With noise of a third of the source edges they are only found after cleaning."""
+    assert noisy_coverage(0.01, 1.0) > 0.9
+
+
+def test_clean_noise():
+    def off(co):  # how far from the true cube
+        return np.percentile(np.abs(np.abs(co).max(1) - 1), 90)
+
+    co, tris = arrays(noisy_cube(0.01))
+    half, whole = (engine.analysis.clean_noise(co, tris, strength) for strength in (0.5, 1.0))
+    print("off the true cube", off(co), off(half), off(whole))
+    assert off(whole) < 0.25 * off(co) and off(whole) < off(half) < off(co)
+    assert np.array_equal(engine.analysis.clean_noise(co, tris, 0.0), co)
+    flat, tris = arrays(noisy_cube(0.0))
+    moved = np.linalg.norm(engine.analysis.clean_noise(flat, tris) - flat, axis=1)
+    assert np.percentile(moved, 99) < 1e-3, "a clean cube must stay as it is"
+    assert moved.max() < 0.033, "only the very tip of a corner may sink, by less than an edge"
+    fan = bmesh.new()  # one vertex with more faces than are paired, and a face without area
+    bmesh.ops.create_circle(fan, cap_ends=True, cap_tris=True, segments=300, radius=1.0)
+    fan.faces.new([fan.verts.new((x, 0, 1)) for x in (0, 1, 2)])
+    flat, tris = arrays(fan)
+    assert np.abs(engine.analysis.clean_noise(flat, tris) - flat).max() < 1e-5
+
+
+def test_kept_piece_is_not_cleaned():
+    """A piece that cannot be remeshed stays as it was, noise included."""
+    data = engine.read(to_object(shapes.merged((noisy_cube(0.01), None), (shapes.sphere(2), Matrix.Translation((5, 0, 0))))))
+    whole, size = engine._remesh_piece, []
+
+    def only_the_sphere(part, *rest):
+        size.append(len(part.verts))
+        if len(part.verts) > 1000:
+            raise RuntimeError("no")
+        return np.array([v.co[:] for v in part.verts]), [[v.index for v in f.verts] for f in part.faces]
+
+    engine._remesh_piece = only_the_sphere
+    try:
+        result = engine.compute(data, 600, clean=1.0)
+    finally:
+        engine._remesh_piece = whole
+    assert result["kept"] == 1 and len(size) == 2
+    was, now = (np.array(sorted(co[co[:, 0] < 2].round(4).tolist())) for co in (data["co"], result["co"]))
+    assert was.shape == now.shape and np.abs(was.mean(0) - now.mean(0)).max() < 1e-4
+    assert np.abs(np.sort(was[:, 2]) - np.sort(now[:, 2])).max() < 2e-4
 
 
 def test_failure_is_clean():

@@ -353,12 +353,13 @@ def _load(bm, data):
         bpy.data.meshes.remove(mesh)
 
 
-def compute(data, target_faces, timeout=None, reduce_ratio=1.0, report=lambda share, done, total: None):
+def compute(data, target_faces, timeout=None, reduce_ratio=1.0, clean=0.0, report=lambda share, done, total: None):
     """Quads with loops along the ridges: the same arrays as `read`, plus `kept`.
 
     A piece that cannot be remeshed stays as it was; `kept` is how many.
     timeout: seconds allowed for each run of the engine; by default it depends on the size of the piece.
     reduce_ratio: below 1, work from a copy decimated to this share of its faces (dense or noisy scans).
+    clean: from 0 to 1, how much of the noise to flatten first (see analysis.clean_noise).
     report: called with the share of the work done, and the pieces done and in total.
     """
     if not np.isfinite(data["co"]).all():
@@ -389,9 +390,15 @@ def compute(data, target_faces, timeout=None, reduce_ratio=1.0, report=lambda sh
             extent = max((Vector(corner[1]) - Vector(corner[0])))
             part.transform(Matrix.Scale(1 / extent, 4) @ Matrix.Translation(-center))
             part.normal_update()
+            before = np.array([v.co[:] for v in part.verts])
             try:
                 if area < 1e-4 * extent * extent:
                     raise RuntimeError("The piece has no surface to remesh")
+                if clean > 0:
+                    tris = np.array([[v.index for v in f.verts] for f in part.faces])
+                    for v, co in zip(part.verts, analysis.clean_noise(before, tris, clean).tolist()):
+                        v.co = co
+                    part.normal_update()
                 verts, faces = _remesh_piece(
                     part, target, timeout,
                     lambda share: report((sum(targets[:k]) + share * target) / sum(targets), k, len(parts)))
@@ -399,7 +406,7 @@ def compute(data, target_faces, timeout=None, reduce_ratio=1.0, report=lambda sh
                 kept += 1
                 if kept == len(parts):
                     raise
-                verts = np.array([v.co[:] for v in part.verts])
+                verts = before
                 faces = [[v.index for v in f.verts] for f in part.faces]
             start = len(all_verts)
             all_verts += (verts * extent + np.array(center)).tolist()
@@ -425,16 +432,16 @@ def build(data, name, matrix, collection):
     return result
 
 
-def remesh(obj, target_faces, timeout=None):
+def remesh(obj, target_faces, timeout=None, clean=0.0):
     """Read, compute and build in one go, waiting until it is done. `obj` is not modified."""
-    return build(compute(read(obj), target_faces, timeout), obj.name, placement(obj),
+    return build(compute(read(obj), target_faces, timeout, clean=clean), obj.name, placement(obj),
                  (*obj.users_collection, bpy.context.scene.collection)[0])
 
 
 class Job:
     """`compute` in a separate background Blender, so the user's one never freezes and the work can be stopped."""
 
-    def __init__(self, data, target_faces, reduce_ratio=1.0):
+    def __init__(self, data, target_faces, reduce_ratio=1.0, clean=0.0):
         self.folder = tempfile.mkdtemp(prefix="creaseflow_job_")
         np.savez(self._path("in.npz"), **data)
         worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "remesh_worker.py")
@@ -442,7 +449,7 @@ class Job:
         with open(self._path("log.txt"), "wb") as log:
             self.process = subprocess.Popen(
                 [bpy.app.binary_path, "-b", "--factory-startup", "--python-exit-code", "3", "--python", worker, "--",
-                 self.folder, str(target_faces), str(reduce_ratio)],
+                 self.folder, str(target_faces), str(reduce_ratio), str(clean)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, env={**os.environ, "TEMP": self.folder, "TMP": self.folder},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 

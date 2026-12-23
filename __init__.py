@@ -35,6 +35,10 @@ class CreaseFlowSettings(bpy.types.PropertyGroup):
                                             "1 = sin reducir. Para escaneos de cientos de miles o millones de triángulos prueba 0.1-0.3: "
                                             "mucho más rápido y limpia ruido. En mallas ya ligeras empeora el resultado. "
                                             "Tu objeto no cambia")
+    clean_noise: FloatProperty(name="Limpiar ruido", default=0.0, min=0.0, max=1.0, subtype='FACTOR',
+                               description="Alisa la superficie rugosa antes de remallar, sin redondear los filos. "
+                                           "Para escaneos y modelos de IA. En modelos limpios déjalo en 0: "
+                                           "se come los biseles finos. Tu objeto no cambia")
 
 
 def _mesh_object_poll(context):
@@ -90,7 +94,7 @@ class RemeshTask:
         self.name, self.matrix = obj.name, engine.placement(obj)
         self.collection = next((c.name for c in obj.users_collection), "")
         self.job = engine.Job(engine.read(obj), context.scene.creaseflow.target_faces,
-                              context.scene.creaseflow.reduce_ratio)
+                              context.scene.creaseflow.reduce_ratio, context.scene.creaseflow.clean_noise)
 
     def text(self):
         share, done, total = self.job.progress()
@@ -209,6 +213,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
         layout.operator(CREASEFLOW_OT_analyze.bl_idname, icon='VIEWZOOM')
 
         layout.separator()
+        layout.prop(s, "clean_noise")
         layout.prop(s, "target_faces")
         layout.operator(CREASEFLOW_OT_remesh.bl_idname, icon='MOD_REMESH')
 

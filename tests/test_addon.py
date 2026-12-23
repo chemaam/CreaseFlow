@@ -45,7 +45,9 @@ assert max(abs(c) for v in result.data.vertices for c in v.co) > 2.95, "the resu
 # The steps of the button in a window: start, wait, and finish even if the original is gone by then.
 Remesh = addon.CREASEFLOW_OT_remesh
 bpy.context.view_layer.objects.active = obj
+bpy.context.scene.creaseflow.clean_noise = 0.5
 task = addon.RemeshTask(bpy.context)
+assert task.job.process.args[-1] == "0.5", task.job.process.args
 bpy.data.objects.remove(obj)
 while (made := task.poll(bpy.context)) is None:
     assert task.text().startswith("CreaseFlow"), task.text()

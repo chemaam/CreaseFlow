@@ -28,9 +28,10 @@ modal consulta su avance.
 
 - [x] 1. `read`/`compute`/`build`, con `remesh(obj, faces)` como atajo. Pruebas: `test_what_you_see`, `test_placement`.
 - [x] 2. `Job` y `remesh_worker.py`. Pruebas: `test_job`, `test_job_cancel`.
-- [ ] 3. Cubo con ruido: aristas de 90° al menos tan bien como QuadriFlow. Prueba: `test_noisy_cube`.
+- [x] 3. Cubo con ruido: aristas de 90° al menos tan bien como QuadriFlow. Prueba: `test_noisy_cube`.
   Ruido de 0,004 (12 % de la arista): 99 % frente a 100 %. Ruido de 0,01 (30 %): 58 % frente a 86 %; con Reducir malla
-  a 0,1, 79 % frente a 81 %. Limpiar el ruido antes del motor: 68 %.
+  a 0,1, 79 % frente a 81 %. Resuelto con el control "Limpiar ruido"
+  (`analysis.clean_noise`, apagado por defecto porque aplana los biseles finos): 99 %.
 - [x] 4a. Operador modal, panel, README y manifiesto. Prueba: `test_addon.py`.
 - [x] 4b. Borrar QuadriFlow (código, worker y prueba), con el visto bueno del usuario aunque la tarea 3 siga abierta.
 - [x] 5. Zip instalado en un Blender limpio y botón probado con la pieza real.

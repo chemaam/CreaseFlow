@@ -39,9 +39,11 @@ more vertices than their shape needs, so 0.1-0.3 is much faster and also washes
 out noise. Do not reduce meshes that are already light: thin bevels get
 collapsed away.
 
-Known limit: strong noise. On a cube whose noise is about 12 % of its edge
-length, 99 % of the 90 degree edges keep a line of edges on them; at about 30 %
-it drops to 58 %, or 79 % with Reduce mesh at 0.1.
+**Clean noise** (0-1, off by default) flattens a rough surface before
+remeshing without rounding its ridges. On a cube whose noise is about 30 % of
+its edge length, it takes the 90 degree edges that keep a line of edges on them
+from 58 % to 99 %. Leave it at 0 on clean models: it flattens fine bevels.
+Not measured on real noisy scans yet.
 
 ## Status
 
