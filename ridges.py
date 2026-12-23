@@ -97,10 +97,13 @@ def _bend(bm, points, normals, vertex_normals, radius, bins):
     out, inward = np.zeros(len(co)), np.zeros(len(co))
     for start in range(0, len(co), 4000):  # in blocks: numpy is only fast on many vertices at once
         block = range(start, min(start + 4000, len(co)))
-        near = [[hit[1] for hit in tree.find_range(co[i], radius)] for i in block]
-        counts = np.array([len(n) for n in near])
+        index, counts = [], []
+        for i in block:
+            near = [hit[1] for hit in tree.find_range(co[i], radius)]
+            index += near
+            counts.append(len(near))
+        index, counts = np.array(index, int), np.array(counts)
         owner = np.repeat(np.arange(len(block)), counts)
-        index = np.fromiter((i for n in near for i in n), int, counts.sum())
         n = vertex_normals[owner + start]
         facing = np.einsum('ij,ij->i', normals[index], n) > 0.1
         owner, index, n = owner[facing], index[facing], n[facing]

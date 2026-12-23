@@ -24,6 +24,7 @@ except ImportError:  # the tests load the files on their own
 MIN_PIECE_FACES = 300  # below this a screw or a ring loses its shape, so models with many small pieces go over the target
 TRIANGLES_PER_FACE = 2.35  # what the engine must be asked for, in triangles
 ATTEMPTS = (0.93, 1.0, 1.05, 1.1, 0.96, 1.03, 1.07, 1.13)  # tiny changes of density change the flow a lot: keep the best
+FEW_ROUNDS = 5  # of relaxing, enough to tell which attempt is the best
 MANY_TRIANGLES = 20000  # above this only half of the attempts are made, or it takes too long
 EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "windows-x64", "creaseflow_engine.exe")
 
@@ -260,10 +261,18 @@ def _remesh_piece(bm, target, timeout):
         if abs(got - target) > 0.1 * target:
             triangles *= min(3.0, max(1 / 3, target / got))
             results += [r for r in pool.map(attempt, [triangles * factor for factor in factors]) if r]
-    finished = [finish(*result, bm, ridge_lines, quad) for result in results]
-    finished += [finish(*result, bm, ridge_lines, quad, release=True)
-                 for result, done in zip(results, finished) if quality.flipped(*done, bm)]
+    # Relaxing is slow: the better half gets a few rounds, and only the best of those the whole treatment.
+    results = sorted(results, key=lambda r: score(r)[0], reverse=True)[:math.ceil(len(results) / 2)]
+    tries = [(result, False) for result in results]
+    finished = [finish(*result, bm, ridge_lines, quad, rounds=FEW_ROUNDS) for result in results]
+    for result, done in zip(results, finished[:]):
+        if quality.flipped(*done, bm):
+            tries.append((result, True))
+            finished.append(finish(*result, bm, ridge_lines, quad, True, FEW_ROUNDS))
     scores = [score(result) for result in finished]
+    result, release = tries[max(range(len(finished)), key=lambda i: scores[i][0])]
+    finished.append(finish(*result, bm, ridge_lines, quad, release))
+    scores.append(score(finished[-1]))
     best = max(range(len(finished)), key=lambda i: scores[i][0])
     if scores[best][1]:
         raise RuntimeError("The result does not keep the shape of the model")
