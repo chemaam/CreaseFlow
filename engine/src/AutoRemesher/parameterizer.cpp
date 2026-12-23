@@ -266,8 +266,9 @@ std::vector<double> Parameterizer::computeFaceScalingField(const std::vector<Vec
     if (averageCurvature <= 0.0)
         return faceScaling;
 
-    const double minRatio = 0.3;
-    const double maxRatio = 3.0;
+    // CreaseFlow: was 0.3 to 3. Faces ten times larger than their neighbours cannot follow the ridges between them.
+    const double minRatio = 1.0 / 1.5;
+    const double maxRatio = 1.5;
     tbb::parallel_for(tbb::blocked_range<size_t>(0, triangles.size()),
         [&](const tbb::blocked_range<size_t>& range) {
             for (size_t i = range.begin(); i != range.end(); ++i) {
@@ -287,6 +288,18 @@ std::vector<double> Parameterizer::computeFaceScalingField(const std::vector<Vec
                 faceScaling[i] = multiplier;
             }
         });
+
+    // CreaseFlow: keep the number of faces whatever the detail, by making area / multiplier^2 add up to the area.
+    double area = 0.0, faces = 0.0;
+    for (size_t i = 0; i < triangles.size(); ++i) {
+        const auto& t = triangles[i];
+        const double size = Vector3::area(vertices[t[0]], vertices[t[1]], vertices[t[2]]);
+        area += size;
+        faces += size / (faceScaling[i] * faceScaling[i]);
+    }
+    if (area > 0.0)
+        for (auto& multiplier : faceScaling)
+            multiplier *= std::sqrt(faces / area);
 
     return faceScaling;
 }

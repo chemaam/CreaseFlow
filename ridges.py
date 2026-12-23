@@ -18,7 +18,7 @@ except ImportError:  # the tests load the files on their own
     import analysis
 
 SMALL, LARGE = 1.65, 3.3  # radii that are measured, in quads
-SAMPLES_PER_QUAD = 9
+SAMPLES_PER_QUAD = 14
 SHORTEST_RIDGE, SHORTEST_CAVITY = 2.5, 4.0  # shorter lines are noise, in quads; side branches need twice that
 SHARP = math.radians(60)  # edges at least this sharp are ridges whatever the map says
 RIDGE, CAVITY = 0.22, 0.25  # map value from which a vertex belongs to a line
@@ -149,7 +149,7 @@ def measure(bm, quad):
     vertex_normals = _steady_normals(bm, _tree(points), normals)
     areas = np.array([sum(f.calc_area() for f in v.link_faces) for v in bm.verts])
     ridge, cavity = _bend(bm, points, normals, vertex_normals, SMALL * quad, 6)
-    _, wide = _bend(bm, points[::4], normals[::4], vertex_normals, LARGE * quad, 8)
+    _, wide = _bend(bm, points[::3], normals[::3], vertex_normals, LARGE * quad, 8)
     ao = _occlusion(bm, vertex_normals, quad)
     return (_levels(ridge, areas, 0.70, 0.95, MIN_BEND),
             np.maximum.reduce([_levels(cavity, areas, 0.86, 0.975, MIN_BEND),
@@ -272,6 +272,23 @@ def _walk(graph, co):
     return found
 
 
+def _centre(points, ring, tree, co, weights, radius):
+    """Shift the line sideways to the middle of the high values around it; thinning only gets it roughly there."""
+    before = np.roll(points, 1, 0) if not ring else np.concatenate([points[-2:-1], points[:-1]])
+    after = np.roll(points, -1, 0) if not ring else np.concatenate([points[1:], points[1:2]])
+    if not ring:
+        before[0], after[-1] = points[0], points[-1]
+    result = points.copy()
+    for i, (p, along) in enumerate(zip(points, after - before)):
+        near = [hit[1] for hit in tree.find_range(p, radius)]
+        weight = weights[near]
+        if weight.sum() > 0:
+            shift = (co[near] * weight[:, None]).sum(0) / weight.sum() - p
+            along = along / max(np.linalg.norm(along), 1e-300)
+            result[i] = p + shift - along * (shift @ along)
+    return result
+
+
 def lines(bm, values, threshold, min_length):
     """Centre lines of the areas above `threshold`, as (k, 3) arrays. Rings repeat their first point."""
     bm.verts.index_update()
@@ -285,24 +302,28 @@ def lines(bm, values, threshold, min_length):
     for _ in range(25):
         co = {i: surface.find_nearest((co[i] + (co[min(n)] + co[max(n)]) / 2) / 2)[0]
               if len(n) == 2 else co[i] for i, n in graph.items()}
+    everything = np.array([v.co[:] for v in bm.verts])
+    tree = _tree(everything)
+    weights = np.array([sum(f.calc_area() for f in v.link_faces) for v in bm.verts]) * np.asarray(values) ** 4
     result = []
     for path in _walk(graph, co):
-        points = [co[i] for i in path]
-        fixed = [len(graph[i]) > 2 for i in path]  # crossings, so the lines that meet there stay together
-        if sum((a - b).length for a, b in zip(points, points[1:])) < min_length:
+        points = np.array([co[i][:] for i in path])
+        if _length(points) < min_length:
             continue
+        fixed = np.array([len(graph[i]) > 2 for i in path])  # crossings, so the lines that meet there stay together
         ring = path[0] == path[-1]
-        for _ in range(12):
-            if ring:
-                points, stay = points[-2:-1] + points + points[1:2], fixed
-            else:
-                stay = fixed[1:-1]
-            middle = [b if keep else surface.find_nearest(b / 2 + (a + c) / 4)[0]
-                      for a, b, c, keep in zip(points, points[1:], points[2:], stay)]
-            points = middle if ring else points[:1] + middle + points[-1:]
+        if not ring:
+            fixed[[0, -1]] = True
+        for step in range(12):
+            moved = _centre(points, ring, tree, everything, weights, 0.3 * min_length) if step % 2 == 0 else points
+            before = np.concatenate([moved[-2:-1], moved[:-1]])
+            after = np.concatenate([moved[1:], moved[1:2]])
+            moved = moved / 2 + (before + after) / 4
+            moved = np.array([surface.find_nearest(p)[0][:] for p in moved])
+            points = np.where(fixed[:, None], points, moved)
         if ring:
             points[-1] = points[0]
-        result.append(np.array([p[:] for p in points]))
+        result.append(points)
     return result
 
 

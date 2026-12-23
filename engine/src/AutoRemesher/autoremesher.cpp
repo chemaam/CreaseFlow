@@ -24,6 +24,7 @@
 #include <AutoRemesher/MeshSeparator>
 #include <AutoRemesher/Parameterizer>
 #include <AutoRemesher/QuadExtractor>
+#include <AutoRemesher/SurfaceMesh>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -813,8 +814,11 @@ bool AutoRemesher::remesh()
                 thread.parameterizer->setProgressHandler(
                     thread.autoRemesher->makeStageProgress(thread.islandIndex,
                         islandResampleEnd, islandParameterizeEnd, 0.0f));
+                // The quad size follows the size asked for. The average edge would do in theory, but the many
+                // tiny triangles beside sharp details make it, and with it the face count, jump around.
                 if (thread.island->scaling > 0.0)
-                    thread.parameterizer->setScaling(thread.island->scaling);
+                    thread.parameterizer->setScaling(thread.island->scaling * thread.island->voxelSize
+                        / SurfaceMesh(vertices, triangles).averageEdgeLength());
                 thread.parameterizer->setGradientAdaptivity(thread.island->adaptivity);
                 thread.parameterizer->setAnisotropy(thread.island->anisotropy);
                 // Only the given ridges are binding; other sharp edges may be too close to one to have a loop of their own.

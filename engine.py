@@ -22,8 +22,8 @@ except ImportError:  # the tests load the files on their own
     import ridges
 
 MIN_PIECE_FACES = 60  # below this a screw or a ring loses its shape
-TRIANGLES_PER_FACE = 4.0  # first guess of what the engine must be asked for
-ATTEMPTS = (0.94, 1.0, 1.07)  # the flow changes a lot with tiny changes of density, so try some and keep the best
+TRIANGLES_PER_FACE = 2.35  # what the engine must be asked for, in triangles
+ATTEMPTS = (0.93, 1.0, 1.05, 1.1)  # the flow changes a lot with tiny changes of density, so try some and keep the best
 EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "windows-x64", "creaseflow_engine.exe")
 
 
@@ -238,10 +238,12 @@ def _remesh_piece(bm, target, timeout):
         covered = quality.ridge_coverage(out, faces, ridge_lines, quad) if ridge_lines else 1.0
         return covered - 0.05 * broken - max(0.0, abs(len(faces) / target - 1) - 0.1) * 2 - quality.square_error(out, faces) / 200
 
-    first = attempt(target * TRIANGLES_PER_FACE)
-    triangles = target * TRIANGLES_PER_FACE * target / len(first[1])
+    triangles = target * TRIANGLES_PER_FACE
     with ThreadPoolExecutor() as pool:
-        results = [first, *pool.map(attempt, [triangles * factor for factor in ATTEMPTS])]
+        results = list(pool.map(attempt, [triangles * factor for factor in ATTEMPTS]))
+        got = min((len(faces) for _, faces in results), key=lambda n: abs(n - target))
+        if abs(got - target) > 0.1 * target:
+            results += pool.map(attempt, [triangles * target / got * factor for factor in ATTEMPTS])
     finished = [finish(*result, bm, ridge_lines, quad) for result in results]
     finished += [finish(*result, bm, ridge_lines, quad, release=True)
                  for result, done in zip(results, finished) if quality.flipped(*done, bm)]
@@ -251,7 +253,7 @@ def _remesh_piece(bm, target, timeout):
 def remesh(obj, target_faces, timeout=120):
     """Quads with loops along the ridges of `obj`, as a new object "<name>_CreaseFlow". `obj` is not modified.
 
-    timeout: seconds allowed for each run of the engine; every connected piece needs two rounds.
+    timeout: seconds allowed for each run of the engine; every connected piece needs one or two rounds.
     """
     bm = bmesh.new()
     parts = []

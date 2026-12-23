@@ -73,7 +73,7 @@ def quad_size(bm, faces):
 def test_ridges_covered():
     bm = shapes.beveled_cube()
     lines, _ = ridges.find(bm, quad_size(bm, 1500))
-    out, faces = engine.run(*arrays(bm), triangles=6900, ridges=lines)
+    out, faces = engine.run(*arrays(bm), triangles=3500, ridges=lines)
     coverage = quality.ridge_coverage(out, faces, lines, quad_size(bm, len(faces)))
     bad = quality.flipped(out, faces, bm)
     print("cube:", len(faces), "faces, coverage", round(coverage, 3), "flipped", bad)
@@ -89,7 +89,7 @@ def test_close_ridges():
     bmesh.ops.scale(bm, vec=(side, side, thick / 2), verts=bm.verts)
     corners = [(-side, -side), (side, -side), (side, side), (-side, side), (-side, -side)]
     lines = [np.array([(x, y, z) for x, y in corners]) for z in (-thick / 2, thick / 2)]
-    out, faces = engine.run(*arrays(bm), triangles=3000, ridges=lines, timeout=30)
+    out, faces = engine.run(*arrays(bm), triangles=1800, ridges=lines, timeout=30)
     bad = quality.flipped(out, faces, bm)
     coverage = quality.ridge_coverage(out, faces, lines, quad_size(bm, len(faces)))
     print("plate:", len(faces), "faces, flipped", bad, "coverage", round(coverage, 3))
@@ -105,7 +105,7 @@ def test_cavity_direction():
     ring = ring @ np.array([[1, 0, 0], [0, 0.8, 0.6], [0, -0.6, 0.8]])
     deviation = []
     for cavities in ([], [ring]):
-        out, faces = engine.run(verts, tris, triangles=6000, cavities=cavities)
+        out, faces = engine.run(verts, tris, triangles=3500, cavities=cavities)
         deviation.append(quality.line_deviation(out, faces, [ring], 0.8 * quad_size(bm, len(faces))).mean())
     print("ring deviation without and with the line:", np.round(deviation, 1))
     assert deviation[1] < 8 and deviation[1] < deviation[0] * 0.5  # a full closed loop measured 7 in the prototype
@@ -191,7 +191,7 @@ def test_relax():
     bm = shapes.stepped_cylinder()
     quad = quad_size(bm, 1500)
     lines, cavities = ridges.find(bm, quad)
-    raw, raw_faces = engine.run(*arrays(bm), triangles=3500, ridges=lines, cavities=cavities)
+    raw, raw_faces = engine.run(*arrays(bm), triangles=2300, ridges=lines, cavities=cavities)
     verts, faces = engine.finish(raw, raw_faces, bm, lines, quad_size(bm, len(raw_faces)))
     before, after = quality.square_error(raw, raw_faces), quality.square_error(verts, faces)
     kept = [quality.ridge_coverage(*mesh, lines, quad_size(bm, len(faces))) for mesh in ((raw, raw_faces), (verts, faces))]
