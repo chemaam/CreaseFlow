@@ -55,13 +55,11 @@ def _even_copy(bm, longest):
     return copy
 
 
-def _samples(bm, quad):
-    """Points spread evenly over the surface, so dense bevels do not weigh more than flat faces."""
-    faces = [[v.co[:] for v in f.verts] for f in bm.faces]
-    corners = np.array(faces)
+def scatter(bm, count):
+    """(points, normals) spread evenly over the surface, so dense bevels do not weigh more than flat faces."""
+    corners = np.array([[v.co[:] for v in f.verts] for f in bm.faces])
     normals = np.array([f.normal[:] for f in bm.faces])
     areas = np.array([f.calc_area() for f in bm.faces])
-    count = int(np.clip(SAMPLES_PER_QUAD * areas.sum() / quad ** 2, 2000, 200000))
     rng = np.random.default_rng(0)
     index = rng.choice(len(corners), count, p=areas / areas.sum())
     a, b = np.sqrt(rng.random((count, 1))), rng.random((count, 1))
@@ -145,7 +143,8 @@ def measure(bm, quad):
     """(ridges, cavities): 0-1 per vertex. The mesh needs vertices closer together than a quad."""
     bm.verts.index_update()
     bm.verts.ensure_lookup_table()
-    points, normals = _samples(bm, quad)
+    area = sum(f.calc_area() for f in bm.faces)
+    points, normals = scatter(bm, int(np.clip(SAMPLES_PER_QUAD * area / quad ** 2, 2000, 200000)))
     vertex_normals = _steady_normals(bm, _tree(points), normals)
     areas = np.array([sum(f.calc_area() for f in v.link_faces) for v in bm.verts])
     ridge, cavity = _bend(bm, points, normals, vertex_normals, SMALL * quad, 6)

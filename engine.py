@@ -23,7 +23,8 @@ except ImportError:  # the tests load the files on their own
 
 MIN_PIECE_FACES = 300  # below this a screw or a ring loses its shape, so models with many small pieces go over the target
 TRIANGLES_PER_FACE = 2.35  # what the engine must be asked for, in triangles
-ATTEMPTS = (0.93, 1.0, 1.05, 1.1)  # the flow changes a lot with tiny changes of density, so try some and keep the best
+ATTEMPTS = (0.93, 1.0, 1.05, 1.1, 0.96, 1.03, 1.07, 1.13)  # tiny changes of density change the flow a lot: keep the best
+MANY_TRIANGLES = 20000  # above this only half of the attempts are made, or it takes too long
 EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "windows-x64", "creaseflow_engine.exe")
 
 
@@ -227,6 +228,7 @@ def _remesh_piece(bm, target, timeout):
     ridge_lines, cavity_lines = ridges.find(bm, quad)
     verts = [v.co[:] for v in bm.verts]
     tris = [[v.index for v in f.verts] for f in bm.faces]
+    points = ridges.scatter(bm, min(20000, 4 * target))[0]
 
     errors = []
 
@@ -244,21 +246,28 @@ def _remesh_piece(bm, target, timeout):
         uses = Counter(frozenset(e) for f in faces for e in zip(f, f[1:] + f[:1]))
         broken = quality.flipped(out, faces, bm) + sum(count > 2 for count in uses.values())
         covered = quality.ridge_coverage(out, faces, ridge_lines, quad) if ridge_lines else 1.0
-        return covered - 0.05 * broken - max(0.0, abs(len(faces) / target - 1) - 0.1) * 2 - quality.square_error(out, faces) / 200
+        value = (covered - 0.05 * broken - max(0.0, abs(len(faces) / target - 1) - 0.1) * 2
+                 - quality.square_error(out, faces) / 200 - 0.3 * quality.distance(out, faces, points) / quad)
+        return value, covered < 0.5 and broken > 0.01 * len(faces)
 
     triangles = target * TRIANGLES_PER_FACE
+    factors = ATTEMPTS if triangles < MANY_TRIANGLES else ATTEMPTS[:4]
     with ThreadPoolExecutor() as pool:
-        results = [r for r in pool.map(attempt, [triangles * factor for factor in ATTEMPTS]) if r]
+        results = [r for r in pool.map(attempt, [triangles * factor for factor in factors]) if r]
         if not results:
             raise errors[0]
         got = min((len(faces) for _, faces in results), key=lambda n: abs(n - target))
         if abs(got - target) > 0.1 * target:
             triangles *= min(3.0, max(1 / 3, target / got))
-            results += [r for r in pool.map(attempt, [triangles * factor for factor in ATTEMPTS]) if r]
+            results += [r for r in pool.map(attempt, [triangles * factor for factor in factors]) if r]
     finished = [finish(*result, bm, ridge_lines, quad) for result in results]
     finished += [finish(*result, bm, ridge_lines, quad, release=True)
                  for result, done in zip(results, finished) if quality.flipped(*done, bm)]
-    return max(finished, key=score)
+    scores = [score(result) for result in finished]
+    best = max(range(len(finished)), key=lambda i: scores[i][0])
+    if scores[best][1]:
+        raise RuntimeError("The result does not keep the shape of the model")
+    return finished[best]
 
 
 def remesh(obj, target_faces, timeout=None):

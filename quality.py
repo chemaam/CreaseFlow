@@ -41,6 +41,12 @@ def ridge_coverage(verts, faces, ridges, quad):
     return float((line_deviation(verts, faces, ridges, 0.12 * quad) < 18).mean())
 
 
+def distance(verts, faces, points):
+    """How far the result is from the `points` of the original, leaving out the worst 1 % of them."""
+    tree = BVHTree.FromPolygons([tuple(v) for v in verts], faces)
+    return float(np.percentile([tree.find_nearest(p)[3] for p in points], 99))
+
+
 def _normal(verts, face):
     return sum((Vector(verts[a]).cross(Vector(verts[b])) for a, b in zip(face, face[1:] + face[:1])), Vector())
 

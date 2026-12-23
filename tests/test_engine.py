@@ -186,6 +186,33 @@ def test_one_failed_attempt_is_not_the_end():
     assert result["creaseflow_kept_pieces"] == 0
 
 
+def test_ruined_piece_is_refused():
+    real = engine.run
+
+    def ruined(verts, tris, *args, **kwargs):
+        random = np.random.default_rng(1)
+        return random.uniform(-0.5, 0.5, (400, 3)), [[int(i) for i in random.choice(400, 4, False)] for _ in range(400)]
+
+    engine.run = ruined
+    try:
+        engine.remesh(to_object(shapes.beveled_cube()), 400)
+    except RuntimeError as err:
+        assert "shape" in str(err)
+    else:
+        raise AssertionError("better the original than a wreck")
+    finally:
+        engine.run = real
+
+
+def test_dents_are_measured():
+    bm = shapes.sphere()
+    verts, faces = arrays(bm)
+    points = verts[::7]
+    assert quality.distance(verts, faces.tolist(), points) < 1e-6
+    dented = np.where(verts[:, 2:] > 0.9 * verts[:, 2].max(), verts * 0.8, verts)
+    assert quality.distance(dented, faces.tolist(), points) > 0.1
+
+
 def test_open_tube():
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, segments=48, radius1=0.5, radius2=0.5, depth=3, cap_ends=False)
