@@ -4,6 +4,7 @@
 import math
 
 import bmesh
+import numpy as np
 from mathutils import Matrix, Vector
 
 
@@ -59,6 +60,27 @@ def stepped_cylinder(low=1.0, high=0.5, fillet=0.15):
     """A thin cylinder standing on a wide one; the fillet between them is a cavity at z = 0."""
     return lathe([(0, -1), (low, -1), (low, 0)]
                  + _arc((high + fillet, fillet), fillet, -90, -180) + [(high, 1), (0, 1)])
+
+
+def rough_rim():
+    """A cylinder of radius 1 standing on z = 0, whose lower corner is chipped like the cut base of a scan."""
+    bm = bmesh.new()
+    random = np.random.default_rng(3)
+    rings = [[bm.verts.new((r * math.cos(a), r * math.sin(a), z)) for a in np.arange(400) * math.tau / 400]
+             for r, z in [(1, 1 - 0.02 * k) for k in range(50)] + [(1, 0.0)]]
+    for ring in rings[1:-1]:
+        for v in ring:
+            v.co += Vector(random.normal(0, 0.004, 3))
+    for v in rings[-1]:
+        v.co *= 1 + random.normal(0, 0.006)
+    for a, b in zip(rings, rings[1:]):
+        for i in range(400):
+            bm.faces.new((a[i - 1], b[i - 1], b[i], a[i]))
+    bm.faces.new(rings[-1][::-1])
+    bm.faces.new(rings[0])
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.normal_update()
+    return bm
 
 
 def merged(*parts):

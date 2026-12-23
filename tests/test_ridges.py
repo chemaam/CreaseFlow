@@ -83,22 +83,7 @@ def test_continuous():
 
 def test_rough_rim():
     """The corner of a scan with a cut base: sharp in some places, chipped in others, but one single rim."""
-    bm = bmesh.new()
-    random = np.random.default_rng(3)
-    rings = [[bm.verts.new((r * math.cos(a), r * math.sin(a), z)) for a in np.arange(400) * math.tau / 400]
-             for r, z in [(1, 1 - 0.02 * k) for k in range(50)] + [(1, 0.0)]]
-    for ring in rings[1:-1]:
-        for v in ring:
-            v.co += Vector(random.normal(0, 0.004, 3))
-    for v in rings[-1]:
-        v.co *= 1 + random.normal(0, 0.006)
-    for a, b in zip(rings, rings[1:]):
-        for i in range(400):
-            bm.faces.new((a[i - 1], b[i - 1], b[i], a[i]))
-    bm.faces.new(rings[-1][::-1])
-    bm.faces.new(rings[0])
-    bmesh.ops.triangulate(bm, faces=bm.faces[:])
-    bm.normal_update()
+    bm = shapes.rough_rim()
     quad = 0.08
     found, _ = ridges.find(bm, quad)
     segments = np.concatenate([np.stack([x[:-1], x[1:]], 1) for x in found])

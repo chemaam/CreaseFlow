@@ -42,6 +42,8 @@ bool IsotropicRemesher::remesh()
         remesher.setVertexTargetEdgeLengths(m_vertexTargetEdgeLengths);
     remesher.setSharpEdgeIncludedAngle(180.0 - m_sharpEdgeDegrees);
     remesher.setSmoothNormalDegrees(m_smoothNormalDegrees);
+    if (m_keepsSharp)
+        remesher.setKeepsSharp([this](const ::Vector3& p) { return m_keepsSharp(Vector3 { p.x(), p.y(), p.z() }); });
     if (m_progressHandler)
         remesher.setProgressHandler(m_progressHandler);
     remesher.remesh(m_remeshIterations);

@@ -257,6 +257,7 @@ private:
         DecimationStats* stats);
     static void resample(std::vector<Vector3>& vertices,
         std::vector<std::vector<size_t>>& triangles,
+        const Guides& guides,
         double voxelSize,
         double adaptivity,
         double sharpEdgeDegrees,

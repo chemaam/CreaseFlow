@@ -23,6 +23,7 @@
 #define AUTO_REMESHER_ISOTROPIC_REMESHER_H
 #include <AutoRemesher/Progress>
 #include <AutoRemesher/Vector3>
+#include <functional>
 #include <unordered_set>
 #include <utility>
 
@@ -57,6 +58,12 @@ public:
         m_sharpEdgeDegrees = degrees;
     }
 
+    // Only the sharp vertices for which `keeps` is true stay where they are.
+    void setKeepsSharp(std::function<bool(const Vector3&)> keeps)
+    {
+        m_keepsSharp = std::move(keeps);
+    }
+
     void setSmoothNormalDegrees(double degrees)
     {
         m_smoothNormalDegrees = degrees;
@@ -89,6 +96,7 @@ private:
     double m_targetEdgeLength = 0;
     double m_sharpEdgeDegrees = 60;
     double m_smoothNormalDegrees = 0.0;
+    std::function<bool(const Vector3&)> m_keepsSharp;
     int m_remeshIterations = 3;
     ProgressHandler m_progressHandler;
     std::vector<Vector3> m_remeshedVertices;

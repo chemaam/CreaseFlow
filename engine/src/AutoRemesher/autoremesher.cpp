@@ -304,6 +304,7 @@ bool AutoRemesher::decimateIfTooDense(std::vector<Vector3>& vertices,
 
 void AutoRemesher::resample(std::vector<Vector3>& vertices,
     std::vector<std::vector<size_t>>& triangles,
+    const Guides& guides,
     double voxelSize,
     double adaptivity,
     double sharpEdgeDegrees,
@@ -466,6 +467,7 @@ void AutoRemesher::resample(std::vector<Vector3>& vertices,
     if (!vertexTargetLengths.empty())
         isotropicRemesher.setVertexTargetEdgeLengths(&vertexTargetLengths);
     isotropicRemesher.setSharpEdgeDegrees(sharpEdgeDegrees);
+    isotropicRemesher.setKeepsSharp([&](const Vector3& point) { return guides.isOnRidge(point, 0.02 * voxelSize); });
     isotropicRemesher.setSmoothNormalDegrees(smoothNormalDegrees);
     isotropicRemesher.remesh();
     vertices = isotropicRemesher.remeshedVertices();
@@ -687,7 +689,7 @@ bool AutoRemesher::remesh()
                         0.0f, islandResampleEnd, -1.0f);
 
                     auto t0 = std::chrono::high_resolution_clock::now();
-                    resample(ctx.vertices, ctx.triangles, ctx.voxelSize, ctx.adaptivity, ctx.sharpEdgeDegrees, ctx.smoothNormalDegrees, i, m_decimationStats,
+                    resample(ctx.vertices, ctx.triangles, ctx.guides, ctx.voxelSize, ctx.adaptivity, ctx.sharpEdgeDegrees, ctx.smoothNormalDegrees, i, m_decimationStats,
                         m_adaptiveFieldTime, &isotropicProgress,
                         &(*m_decimatedIslandVertices)[i], &(*m_decimatedIslandTriangles)[i]);
                     auto t1 = std::chrono::high_resolution_clock::now();

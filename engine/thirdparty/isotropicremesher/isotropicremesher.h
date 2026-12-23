@@ -39,6 +39,11 @@ public:
     ~IsotropicRemesher();
     double initialAverageEdgeLength();
     void setSharpEdgeIncludedAngle(double degrees);
+    // CreaseFlow: only the sharp vertices for which `keeps` is true stay where they are.
+    void setKeepsSharp(std::function<bool(const Vector3 &)> keeps)
+    {
+        m_keepsSharp = std::move(keeps);
+    }
     void setTargetEdgeLength(double edgeLength);
     void setVertexTargetEdgeLengths(const std::vector<double> *targetLengths);
     void setTargetTriangleCount(size_t triangleCount);
@@ -60,6 +65,7 @@ private:
     std::vector<AxisAlignedBoudingBox> *m_triangleBoxes = nullptr;
     AxisAlignedBoudingBoxTree *m_axisAlignedBoundingBoxTree = nullptr;
     double m_sharpEdgeThresholdRadians = 0;
+    std::function<bool(const Vector3 &)> m_keepsSharp;
     double m_targetEdgeLength = 0;
     double m_initialAverageEdgeLength = 0;
     size_t m_targetTriangleCount = 0;

@@ -213,6 +213,16 @@ def test_slanted_cut_stays_clean():
     assert abs(length / wanted - 1) < 0.03
 
 
+def test_rough_edge_is_followed():
+    bm = shapes.rough_rim()
+    quad = math.sqrt(sum(f.calc_area() for f in bm.faces) / 1800)
+    lines, cavities = ridges.find(bm, quad)
+    out, faces = engine.finish(*engine.run(*arrays(bm), triangles=4230, ridges=lines, cavities=cavities), bm, lines, quad)
+    covered = quality.ridge_coverage(out, faces, lines, quad)
+    print("faces", len(faces), "rough edge covered %.2f" % covered)
+    assert covered > 0.6, "a chipped corner needs one clean loop, not a copy of every chip"
+
+
 def test_far_and_small():
     counts = []
     for matrix in (Matrix(), Matrix.Translation((1e6, 0, 0)), Matrix.Scale(0.001, 4)):

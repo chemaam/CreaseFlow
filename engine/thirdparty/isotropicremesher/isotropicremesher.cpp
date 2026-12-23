@@ -338,6 +338,12 @@ void IsotropicRemesher::remesh(size_t iteration)
         splitLongEdges(maxTargetLengthSquared);
         m_halfedgeMesh->updateTriangleNormals();
         m_halfedgeMesh->featureEdges(m_sharpEdgeThresholdRadians);
+        if (m_keepsSharp) {
+            for (auto *vertex = m_halfedgeMesh->moveToNextVertex(nullptr); nullptr != vertex;
+                    vertex = m_halfedgeMesh->moveToNextVertex(vertex))
+                vertex->featured = vertex->featured && m_keepsSharp(vertex->position);
+            m_halfedgeMesh->featureBoundaries();
+        }
     } else {
         splitLongEdges(maxTargetLengthSquared);
         m_halfedgeMesh->featureBoundaries();

@@ -38,6 +38,8 @@ static void appendSegments(const Polyline& line, std::vector<Segment>* segments)
 Guides::Guides(std::vector<Polyline> ridges, const std::vector<Polyline>& cavities)
     : m_ridges(std::move(ridges))
 {
+    for (const auto& line : m_ridges)
+        appendSegments(line, &m_ridgeLines);
     for (const auto& line : cavities)
         appendSegments(line, &m_cavitySegments);
 }
@@ -76,6 +78,7 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
     std::vector<std::set<size_t>> neighbors(original.size());
     std::vector<Vector3> normals(original.size());
     std::map<std::pair<size_t, size_t>, Vector3> firstNormal;
+    std::vector<std::pair<size_t, size_t>> steepEdges;
     std::set<size_t> sharpVertices;
     std::set<std::pair<size_t, size_t>> sharpEdges;
     const double sharpCosine = std::cos(sharpDegrees * std::acos(-1.0) / 180.0);
@@ -91,12 +94,16 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
             const std::pair<size_t, size_t> edge { std::min(a, b), std::max(a, b) };
             const auto seen = firstNormal.insert({ edge, normal.normalized() });
             if (!seen.second && Vector3::dotProduct(seen.first->second, normal.normalized()) <= sharpCosine) {
-                sharpEdges.insert(edge);
-                sharpVertices.insert({ a, b });
+                steepEdges.push_back(edge);
             }
         }
     }
     edgeLength /= 3.0 * triangles.size();
+    for (const auto& edge : steepEdges) // the others are chips of a scan, or have no room for a loop of their own
+        if (isOnRidge(original[edge.first], 0.02 * edgeLength) && isOnRidge(original[edge.second], 0.02 * edgeLength)) {
+            sharpEdges.insert(edge);
+            sharpVertices.insert({ edge.first, edge.second });
+        }
     for (auto& normal : normals)
         normal.normalize();
 
