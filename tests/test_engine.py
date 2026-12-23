@@ -4,6 +4,7 @@
 import math
 import os
 import sys
+import tempfile
 from collections import Counter
 
 import bmesh
@@ -336,6 +337,112 @@ def test_whole_result():
         bad = quality.flipped(verts, faces, bm)
         print("whole", name, len(faces), "faces, coverage", round(coverage, 3), "flipped", bad)
         assert coverage >= 0.90 and bad == 0 and set(edge_uses(faces).values()) == {2}
+
+
+def open_edges(faces):
+    return sum(count == 1 for count in edge_uses(faces).values())
+
+
+def cube(size=2.0):
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=size)
+    return bm
+
+
+def test_foreign_temp_folder():
+    """Windows user names can have letters the engine cannot open by their full path."""
+    with tempfile.TemporaryDirectory(prefix="\u0141ukasz \u65e5\u672c ") as folder:
+        tempfile.tempdir = folder
+        try:
+            assert len(engine.run(*arrays(shapes.sphere()), triangles=1000)[1]) > 100
+        finally:
+            tempfile.tempdir = None
+
+
+def test_parts_that_touch():
+    """Solids that share only a corner or an edge are separate pieces: none disappears and none is torn."""
+    for offset, small in (((1.075,) * 3, 0.15), ((2, 2, 0), 2.0)):
+        bm = shapes.merged((cube(), None), (cube(small), Matrix.Translation(offset)))
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-5)
+        corner = max(v.co.x for v in bm.verts)
+        verts, faces = polygons(engine.remesh(to_object(bm), 800))
+        assert max(v[0] for v in verts) > corner - 0.02, "a part disappeared"
+        assert pieces(faces) == 2 and open_edges(faces) == 0, (pieces(faces), open_edges(faces))
+
+
+def test_a_defect_stays_local():
+    """A stray flap on one part must not close the open ends of another one."""
+    tube = shapes.lathe([(1, -1), (1, 1)], steps=12)
+    flap = cube()
+    flap.edges.ensure_lookup_table()
+    a, b = flap.edges[0].verts
+    flap.faces.new([a, b, flap.verts.new(b.co * 1.5), flap.verts.new(a.co * 1.5)])
+    model = shapes.merged((tube, None), (flap, Matrix.Translation((5, 0, 0))))
+    verts, faces = polygons(engine.remesh(to_object(model), 1500))
+    ends = {i for edge, count in edge_uses(faces).items() if count == 1 for i in edge if verts[i][0] < 2}
+    assert len(ends) > 10, "the tube must stay open"
+
+
+def test_mixed_normals():
+    """Imported models often have some faces inside out; that must not split them."""
+    bm = shapes.beveled_cube()
+    bmesh.ops.reverse_faces(bm, faces=[f for f in bm.faces if f.calc_center_median().z > 0.9])
+    _, faces = polygons(engine.remesh(to_object(bm), 800))
+    assert pieces(faces) == 1 and open_edges(faces) == 0
+
+
+def test_torn_result_is_refused():
+    real = engine.run
+
+    def torn(*args, **kwargs):
+        out, faces = real(*args, **kwargs)
+        return out, faces[len(faces) // 10:]
+
+    engine.run = torn
+    try:
+        engine.remesh(to_object(shapes.sphere()), 400)
+    except RuntimeError as err:
+        assert "shape" in str(err)
+    else:
+        raise AssertionError("a closed model must not come back with holes")
+    finally:
+        engine.run = real
+
+
+def test_a_hole_is_not_stretched():
+    """Only the open ends of the original pull the border of the result; a hole the engine left stays where it is."""
+    bm = shapes.lathe([(1, -1.5), (1, -0.5), (1, 0.5), (1, 1.5)], steps=48)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    ring, rows = 40, 21
+    verts = np.array([(math.cos(math.tau * i / ring), math.sin(math.tau * i / ring), 1.5 * (2 * j / (rows - 1) - 1))
+                      for j in range(rows) for i in range(ring)])
+    faces = [[j * ring + i, j * ring + (i + 1) % ring, (j + 1) * ring + (i + 1) % ring, (j + 1) * ring + i]
+             for j in range(rows - 1) for i in range(ring)]
+    hole = faces.pop(len(faces) // 2)
+    out, _ = engine.finish(verts, faces, bm, [], quad_size(bm, len(faces)))
+    assert np.abs(out[hole][:, 2]).max() < 0.4, out[hole][:, 2]
+
+
+def test_unusable_models():
+    """A clear message, and nothing left behind, for models that have no surface or broken numbers."""
+    def with_coordinate(value):
+        mesh = cube()
+        obj = to_object(mesh)
+        obj.data.vertices[0].co.x = value
+        return obj
+
+    loose, flat = bmesh.new(), bmesh.new()
+    loose.edges.new([loose.verts.new((0, 0, 0)), loose.verts.new((1, 0, 0))])
+    flat.faces.new([flat.verts.new((x, 0, 0)) for x in (0, 1, 2)])
+    for obj in (to_object(loose), to_object(flat), with_coordinate(math.nan), with_coordinate(math.inf)):
+        before = len(bpy.data.objects), len(bpy.data.meshes)
+        try:
+            engine.remesh(obj, 500)
+        except RuntimeError as err:
+            assert str(err)
+        else:
+            raise AssertionError("expected an error")
+        assert before == (len(bpy.data.objects), len(bpy.data.meshes))
 
 
 def test_failure_is_clean():

@@ -41,21 +41,22 @@ def run(verts, tris, triangles, ridges=(), cavities=(), timeout=120, detail=()):
         with open(source, "w", encoding="ascii") as f:
             f.writelines("v %.10g %.10g %.10g\n" % tuple(v) for v in verts)
             f.writelines("f %d %d %d\n" % tuple(t) for t in np.asarray(tris) + 1)
-        command = [EXE, source, result, "--triangles", str(int(triangles))]
+        # Bare names, run from inside the folder: the engine cannot open paths with letters foreign to this Windows.
+        command = [EXE, "in.obj", "out.obj", "--triangles", str(int(triangles))]
         for name, lines in (("ridges", ridges), ("cavities", cavities)):
             if len(lines):
                 path = os.path.join(folder, name + ".txt")
                 with open(path, "w", encoding="ascii") as f:
                     f.writelines(" ".join("%.10g" % x for x in np.ravel(line)) + "\n" for line in lines)
-                command += ["--" + name, path]
+                command += ["--" + name, name + ".txt"]
         if len(detail):
             path = os.path.join(folder, "detail.txt")
             np.savetxt(path, detail, "%.10g")
             points = np.asarray(verts)[np.asarray(tris)]
             area = np.linalg.norm(np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]), axis=1).sum() / 2
-            command += ["--detail", path, "--reach", "%.10g" % (DETAIL_REACH * math.sqrt(area * TRIANGLES_PER_FACE / triangles))]
+            command += ["--detail", "detail.txt", "--reach", "%.10g" % (DETAIL_REACH * math.sqrt(area * TRIANGLES_PER_FACE / triangles))]
         try:
-            done = subprocess.run(command,
+            done = subprocess.run(command, cwd=folder,
                                   capture_output=True, text=True, errors="replace", timeout=timeout,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
@@ -73,6 +74,8 @@ def run(verts, tris, triangles, ridges=(), cavities=(), timeout=120, detail=()):
                     out.append([float(x) for x in values])
                 else:
                     faces.append([int(x) - 1 for x in values])
+        if not np.isfinite(out).all():
+            raise RuntimeError("The engine failed: broken numbers in the result")
         return np.array(out), list({frozenset(f): f for f in faces}.values())  # it sometimes writes a face twice
 
 
@@ -126,7 +129,9 @@ def finish(verts, faces, bm, ridge_lines, quad, release=False, rounds=20):
         rail = ridges.on_segments(points, np.concatenate(rails))[1] < 0.06 * quad
     if borders:
         rails.append(np.array(borders))
-        rail[list({i for edge, count in uses.items() if count == 1 for i in edge})] = True
+        edge_of_result = np.array(sorted({i for edge, count in uses.items() if count == 1 for i in edge}), int)
+        # It comes out of the engine beside the original border; farther away it is a hole that should not be there.
+        rail[edge_of_result[ridges.on_segments(points[edge_of_result], rails[-1])[1] < quad]] = True
     segments = np.concatenate(rails) if rails else None
     still = np.array([rail[i] and sum(rail[j] for j in links[i]) != 2 for i in range(len(points))], bool)
 
@@ -201,29 +206,39 @@ def finish(verts, faces, bm, ridge_lines, quad, release=False, rounds=20):
 
 
 def _split(bm):
-    """The connected pieces of a mesh, as separate triangulated bmeshes."""
-    bm.verts.index_update()
-    piece = [-1] * len(bm.verts)
+    """The connected pieces of a mesh, as separate triangulated bmeshes that are manifold and face one way.
+
+    Faces are connected through the edges that only two of them share, so solids that touch at a corner or
+    along an edge are separate pieces, and a stray flap is a piece of its own.
+    """
+    bm.faces.index_update()
+    piece = [-1] * len(bm.faces)
     count = 0
-    for seed in bm.verts:
-        if piece[seed.index] >= 0 or not seed.link_faces:
+    for seed in bm.faces:
+        if piece[seed.index] >= 0:
             continue
         piece[seed.index] = count
         stack = [seed]
         while stack:
-            for e in stack.pop().link_edges:
-                for v in e.verts:
-                    if piece[v.index] < 0:
-                        piece[v.index] = count
-                        stack.append(v)
+            for e in stack.pop().edges:
+                if len(e.link_faces) == 2:
+                    for other in e.link_faces:
+                        if piece[other.index] < 0:
+                            piece[other.index] = count
+                            stack.append(other)
         count += 1
-    parts, maps = [bmesh.new() for _ in range(count)], [{} for _ in range(count)]
-    for f in bm.faces:
-        k = piece[f.verts[0].index]
+    parts, copies = [bmesh.new() for _ in range(count)], [{} for _ in range(count)]
+    for f in bm.faces:  # in the original order
+        k = piece[f.index]
         for v in f.verts:
-            if v.index not in maps[k]:
-                maps[k][v.index] = parts[k].verts.new(v.co)
-        parts[k].faces.new([maps[k][v.index] for v in f.verts])
+            if v not in copies[k]:
+                copies[k][v] = parts[k].verts.new(v.co)
+        parts[k].faces.new([copies[k][v] for v in f.verts])
+    for part in parts:
+        if any(len(e.link_faces) > 2 for e in part.edges):
+            analysis.repair_manifold(part, keep_open=True)
+        elif any(len(e.link_faces) == 2 and not e.is_contiguous for e in part.edges):
+            bmesh.ops.recalc_face_normals(part, faces=part.faces[:])
     for part in parts:
         bmesh.ops.triangulate(part, faces=part.faces[:])
         part.normal_update()
@@ -252,14 +267,19 @@ def _remesh_piece(bm, target, timeout):
             errors.append(err)
             return None
 
+    borders = np.array([[v.co[:] for v in e.verts] for e in bm.edges if e.is_boundary]).reshape(-1, 2, 3)
+
     def score(result):
         out, faces = result
         uses = Counter(frozenset(e) for f in faces for e in zip(f, f[1:] + f[:1]))
-        broken = quality.flipped(out, faces, bm) + sum(count > 2 for count in uses.values())
+        torn = np.array([out[list(edge)].mean(0) for edge, count in uses.items() if count == 1]).reshape(-1, 3)
+        if len(borders):
+            torn = torn[ridges.on_segments(torn, borders)[1] > 0.5 * quad]
+        broken = quality.flipped(out, faces, bm) + sum(count > 2 for count in uses.values()) + len(torn)
         covered = quality.ridge_coverage(out, faces, ridge_lines, quad) if ridge_lines else 1.0
         value = (covered - 0.05 * broken - max(0.0, abs(len(faces) / target - 1) - 0.1) * 2
                  - quality.square_error(out, faces) / 200 - 0.3 * quality.distance(out, faces, points) / quad)
-        return value, covered < 0.5 and broken > 0.01 * len(faces)
+        return value, covered < 0.5 and broken > 0.01 * len(faces) or len(torn) > 0.01 * len(faces)
 
     triangles = target * TRIANGLES_PER_FACE
     # Small faces on the detail leave few for the rest, which on small pieces can be worse, so those try both ways.
@@ -302,14 +322,16 @@ def remesh(obj, target_faces, timeout=None):
     parts = []
     try:
         bm.from_mesh(obj.data)
+        if not all(math.isfinite(x) for v in bm.verts for x in v.co):
+            raise RuntimeError("The mesh has vertices with broken coordinates")
         size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
         if not size > 0:
             raise RuntimeError("The mesh has no surface to remesh")
         bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=size * 1e-6)  # imported models are often split at the edges
-        if any(len(e.link_faces) > 2 for e in bm.edges):
-            analysis.repair_manifold(bm)
         parts = _split(bm)
         areas = [sum(f.calc_area() for f in part.faces) for part in parts]
+        if not sum(areas) > 0:
+            raise RuntimeError("The mesh has no surface to remesh")
         all_verts, all_faces, kept = [], [], 0
         for part, area in zip(parts, areas):
             corner = [[pick(v.co[i] for v in part.verts) for i in range(3)] for pick in (min, max)]

@@ -138,20 +138,22 @@ def denoise(bm, scores, iterations=10, strength=0.5):
             v.co = co
 
 
-def repair_manifold(bm, rounds=3, max_hole=16):
+def repair_manifold(bm, rounds=3, max_hole=16, keep_open=False):
     """Make the mesh manifold for QuadriFlow: drop faces on edges shared by 3+ faces, fill the holes.
 
     Scans and AI meshes often have a few such defects (e.g. 33 bad edges in 2.4 million),
     and a single one makes QuadriFlow refuse the whole mesh. Returns how many bad edges it found.
     Only small holes (up to `max_hole` edges) are filled: big openings are usually intended
     (open bottoms, scan borders) and QuadriFlow keeps those as boundaries.
+    keep_open: only fill the holes left by the dropped faces, not the ones the mesh already had.
     """
+    already_open = {e for e in bm.edges if e.is_boundary} if keep_open else set()
     bad_edges = sum(1 for e in bm.edges if len(e.link_faces) != 2)
     for _ in range(rounds):
         bad = {f for e in bm.edges if len(e.link_faces) > 2 for f in e.link_faces}
         bmesh.ops.delete(bm, geom=list(bad), context='FACES')
         bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
-        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=max_hole)
+        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary and e not in already_open], sides=max_hole)
         if all(len(e.link_faces) <= 2 for e in bm.edges):
             break
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
