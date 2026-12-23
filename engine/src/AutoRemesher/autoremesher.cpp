@@ -426,6 +426,8 @@ void AutoRemesher::resample(std::vector<Vector3>& vertices,
                         const double normalized = std::min(4.0,
                             vertexCurvature[v] / std::max(curvatureReference, epsilon));
                         importance[v] += strength * normalized * normalized;
+                        const double size = guides.sizeAt(vertices[v]);
+                        importance[v] /= size * size;
                     }
                 });
 

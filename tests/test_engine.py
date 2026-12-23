@@ -97,6 +97,20 @@ def test_close_ridges():
     assert len(faces) > 200 and coverage >= 0.90 and bad <= len(faces) * 0.01
 
 
+def test_smaller_faces_on_detail():
+    """The rows of faces around a tube get thinner at the fine detail, and the total stays about the same."""
+    verts, tris = arrays(shapes.beveled_cylinder(height=6.0))
+    angles = np.linspace(0, math.tau, 60)
+    ring = np.stack([np.cos(angles), np.sin(angles), np.zeros(60), np.full(60, 0.5)], 1)
+    row, total = [], []
+    for detail in ((), ring):
+        out, faces = engine.run(verts, tris, triangles=5000, detail=detail)
+        row.append(np.median([np.ptp(out[f][:, 2]) for f in faces if abs(out[f].mean(0)[2]) < 0.15]))
+        total.append(len(faces))
+    print("faces", total, "height of the row at the detail:", np.round(row, 3))
+    assert row[1] < 0.8 * row[0] and abs(total[1] / total[0] - 1) < 0.15
+
+
 def test_cavity_direction():
     """A cavity line only turns the flow: the edges next to it run along it."""
     bm = shapes.sphere()

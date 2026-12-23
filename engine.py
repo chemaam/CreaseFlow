@@ -26,13 +26,15 @@ TRIANGLES_PER_FACE = 2.35  # what the engine must be asked for, in triangles
 ATTEMPTS = (0.93, 1.0, 1.05, 1.1, 0.96, 1.03, 1.07, 1.13)  # tiny changes of density change the flow a lot: keep the best
 FEW_ROUNDS = 5  # of relaxing, enough to tell which attempt is the best
 MANY_TRIANGLES = 20000  # above this only half of the attempts are made, or it takes too long
+DETAIL_REACH = 6  # faces it takes to go from nothing to the normal size around fine detail
 EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "windows-x64", "creaseflow_engine.exe")
 
 
-def run(verts, tris, triangles, ridges=(), cavities=(), timeout=120):
+def run(verts, tris, triangles, ridges=(), cavities=(), timeout=120, detail=()):
     """Remesh one piece. Returns (vertices as an (n, 3) array, faces as lists of indices).
 
     ridges, cavities: lines as (k, 3) arrays. An edge loop must run on each ridge; cavities only turn the flow.
+    detail: rows of x, y, z and the share of the normal face size wanted there; the faces around grow back gradually.
     """
     with tempfile.TemporaryDirectory(prefix="creaseflow_") as folder:
         source, result = os.path.join(folder, "in.obj"), os.path.join(folder, "out.obj")
@@ -46,6 +48,12 @@ def run(verts, tris, triangles, ridges=(), cavities=(), timeout=120):
                 with open(path, "w", encoding="ascii") as f:
                     f.writelines(" ".join("%.10g" % x for x in np.ravel(line)) + "\n" for line in lines)
                 command += ["--" + name, path]
+        if len(detail):
+            path = os.path.join(folder, "detail.txt")
+            np.savetxt(path, detail, "%.10g")
+            points = np.asarray(verts)[np.asarray(tris)]
+            area = np.linalg.norm(np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]), axis=1).sum() / 2
+            command += ["--detail", path, "--reach", "%.10g" % (DETAIL_REACH * math.sqrt(area * TRIANGLES_PER_FACE / triangles))]
         try:
             done = subprocess.run(command,
                                   capture_output=True, text=True, errors="replace", timeout=timeout,
@@ -227,6 +235,7 @@ def _remesh_piece(bm, target, timeout):
     """One connected piece, already centred and scaled to size 1."""
     quad = math.sqrt(sum(f.calc_area() for f in bm.faces) / target)
     ridge_lines, cavity_lines = ridges.find(bm, quad)
+    detail = ridges.fine_detail(ridge_lines, quad)
     verts = [v.co[:] for v in bm.verts]
     tris = [[v.index for v in f.verts] for f in bm.faces]
     points = ridges.scatter(bm, min(20000, 4 * target))[0]
@@ -237,7 +246,7 @@ def _remesh_piece(bm, target, timeout):
         # Four run at once, and time grows with the size; a broken piece should not take long to give up on.
         limit = timeout or 30 + (triangles + len(tris) / 10) / 100
         try:
-            return run(verts, tris, triangles, ridge_lines, cavity_lines, limit)
+            return run(verts, tris, triangles, ridge_lines, cavity_lines, limit, detail)
         except RuntimeError as err:
             errors.append(err)
             return None

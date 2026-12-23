@@ -30,6 +30,23 @@ public:
     void embedRidges(std::vector<Vector3>* vertices, const std::vector<std::vector<size_t>>& triangles,
         double sharpDegrees);
 
+    // Where faces must be smaller: points with the share of the normal size wanted there, which grows
+    // back with the distance and would go from nothing to all of it in `reach`.
+    void setDetail(std::vector<std::pair<Vector3, double>> detail, double reach)
+    {
+        m_detail = std::move(detail);
+        m_reach = reach;
+    }
+
+    // Share of the normal face size, up to 1, wanted at the point.
+    double sizeAt(const Vector3& point) const
+    {
+        double size = 1.0;
+        for (const auto& detail : m_detail)
+            size = std::min(size, detail.second + (point - detail.first).length() / m_reach);
+        return size;
+    }
+
     // Whether the point lies on a ridge line, give or take `tolerance`.
     bool isOnRidge(const Vector3& point, double tolerance) const
     {
@@ -47,6 +64,8 @@ private:
     std::vector<Polyline> m_ridges;
     std::vector<Segment> m_ridgeLines, m_ridgeSegments, m_cavitySegments;
     std::set<std::pair<size_t, size_t>> m_ridgeEdges;
+    std::vector<std::pair<Vector3, double>> m_detail;
+    double m_reach = 1.0;
 };
 
 }

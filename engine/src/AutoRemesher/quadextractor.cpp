@@ -1679,16 +1679,21 @@ void QuadExtractor::smoothAndProject(size_t iterations,
                     if (locked[i] || neighbors[i].empty())
                         continue;
                     Vector3 center;
+                    double weight = 0.0;
                     size_t used = 0;
                     for (const auto& neighbor : neighbors[i]) {
                         if (onRidge[i] && !onRidge[neighbor])
                             continue;
-                        center += m_remeshedVertices[neighbor];
+                        // Pulling harder where faces must be smaller keeps the sizes; a plain average evens them out.
+                        const double pull = nullptr == m_guides ? 1.0
+                            : 1.0 / m_guides->sizeAt((m_remeshedVertices[i] + m_remeshedVertices[neighbor]) * 0.5);
+                        center += m_remeshedVertices[neighbor] * pull;
+                        weight += pull;
                         ++used;
                     }
                     if (onRidge[i] && used != 2)
                         continue; // where a ridge ends or several meet
-                    center /= (double)used;
+                    center /= weight;
                     smoothedVertices[i] = m_remeshedVertices[i] + smoothFactor * (center - m_remeshedVertices[i]);
                 }
             });

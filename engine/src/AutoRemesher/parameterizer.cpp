@@ -285,6 +285,8 @@ std::vector<double> Parameterizer::computeFaceScalingField(const std::vector<Vec
                     multiplier = minRatio;
                 else if (multiplier > maxRatio)
                     multiplier = maxRatio;
+                if (m_guides)
+                    multiplier *= m_guides->sizeAt((vertices[triangle[0]] + vertices[triangle[1]] + vertices[triangle[2]]) / 3.0);
                 faceScaling[i] = multiplier;
             }
         });

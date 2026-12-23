@@ -94,6 +94,19 @@ def test_rough_rim():
     assert share > 0.95, "the line of a chipped corner must not have gaps"
 
 
+def test_fine_detail():
+    """Two edges closer together than a face ask for smaller faces; corners where edges meet do not."""
+    quad = 0.1
+    square = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 0)], float)
+    assert len(ridges.fine_detail([square], quad)) == 0, "a plain square has no fine detail"
+    corner = [np.array([(0, 0, 0), (1, 0, 0)], float), np.array([(1, 0, 0), (2, 0, 0)], float), np.array([(1, 0, 0), (1, 1, 0)], float)]
+    assert len(ridges.fine_detail(corner, quad)) == 0, "lines that meet are not a thin wall"
+    wall = ridges.fine_detail([square, square + (0, 0, 0.07)], quad)
+    assert len(wall) and np.allclose(wall[:, 3], 0.7, atol=0.02), wall[:, 3]
+    thin = ridges.fine_detail([square, square + (0, 0, 0.01)], quad)
+    assert np.allclose(thin[:, 3], ridges.SMALLEST)
+
+
 def test_wedge():
     """The thinner the wedge, the clearer its edge has to be on the map."""
     quad = 0.08

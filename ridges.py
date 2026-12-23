@@ -24,6 +24,7 @@ SHARP = math.radians(60)  # edges at least this sharp are ridges whatever the ma
 RIDGE, CAVITY = 0.22, 0.25  # map value from which a vertex belongs to a line
 # Bend (curvature x radius) a ridge must have above the rest of the piece; keeps lines off evenly round shapes.
 MIN_BEND = 0.35
+SMALLEST = 0.5  # share of the normal face size used on the finest detail
 
 
 def on_segments(points, segments):
@@ -382,6 +383,37 @@ def _add_apart(lines, extra, quad):
             if len(part) > 1 and (first and last or _length(part) >= SHORTEST_RIDGE * quad):
                 result.append(part)
     return result
+
+
+def fine_detail(lines, quad):
+    """(n, 4) array: points of the lines that run beside another part closer than a face, and the face size wanted there.
+
+    The size is a share of the normal one. Lines that meet at a corner, or carry on from one another, do not count.
+    """
+    points, along, line_of, place = [], [], [], []
+    for k, line in enumerate(lines):
+        steps = np.append(0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1)))
+        at = np.linspace(0, steps[-1], max(2, math.ceil(steps[-1] / (0.2 * quad)) + 1))
+        at = (at[1:] + at[:-1]) / 2
+        segment = np.searchsorted(steps, at).clip(1, len(line) - 1)
+        way = line[segment] - line[segment - 1]
+        points += list(np.stack([np.interp(at, steps, line[:, i]) for i in range(3)], 1))
+        along += list(way / np.maximum(np.linalg.norm(way, axis=1, keepdims=True), 1e-300))
+        line_of += [k] * len(at)
+        place += list(at)
+    if not points:
+        return np.zeros((0, 4))
+    points, along, line_of, place = map(np.array, (points, along, line_of, place))
+    tree, result = _tree(points), []
+    for i, p in enumerate(points):
+        near = np.array([hit[1] for hit in tree.find_range(p, quad)])
+        offset = points[near] - p
+        gap = np.linalg.norm(offset, axis=1)
+        beside = ((np.abs(along[near] @ along[i]) > 0.8) & (np.abs(offset @ along[i]) < 0.6 * gap)
+                  & ((line_of[near] != line_of[i]) | (np.abs(place[near] - place[i]) > 2 * quad)))
+        if beside.any():
+            result.append([*p, max(SMALLEST, gap[beside].min() / quad)])
+    return np.array(result).reshape(-1, 4)
 
 
 def find(bm, quad):
