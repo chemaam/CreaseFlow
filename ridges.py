@@ -1,0 +1,302 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Finds where the edge loops belong: lines along the ridges and along the middle of the cavities.
+
+Everything is measured in quads (the side of one final face), so size and units do not matter.
+"""
+
+import math
+
+import bmesh
+import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+try:
+    from . import analysis
+except ImportError:  # the tests load the files on their own
+    import analysis
+
+SMALL, LARGE = 1.65, 3.3  # radii that are measured, in quads
+SAMPLES_PER_QUAD = 14
+SHORTEST_RIDGE, SHORTEST_CAVITY = 2.5, 4.0  # shorter lines are noise, in quads; side branches need twice that
+RIDGE, CAVITY = 0.22, 0.25  # map value from which a vertex belongs to a line
+# Bend (curvature x radius) a ridge must have above the rest of the piece; keeps lines off evenly round shapes.
+MIN_BEND = 0.35
+
+
+def _even_copy(bm, longest):
+    """A triangulated copy without edges longer than `longest`, so every part has vertices to measure."""
+    copy = bm.copy()
+    bmesh.ops.triangulate(copy, faces=copy.faces[:])
+    for _ in range(12):
+        long_edges = [e for e in copy.edges if e.calc_length() > longest]
+        if not long_edges:
+            break
+        bmesh.ops.subdivide_edges(copy, edges=long_edges, cuts=1)
+        bmesh.ops.triangulate(copy, faces=[f for f in copy.faces if len(f.verts) > 3])
+    copy.normal_update()
+    copy.verts.index_update()
+    return copy
+
+
+def _samples(bm, quad):
+    """Points spread evenly over the surface, so dense bevels do not weigh more than flat faces."""
+    faces = [[v.co[:] for v in f.verts] for f in bm.faces]
+    corners = np.array(faces)
+    normals = np.array([f.normal[:] for f in bm.faces])
+    areas = np.array([f.calc_area() for f in bm.faces])
+    count = int(np.clip(SAMPLES_PER_QUAD * areas.sum() / quad ** 2, 2000, 200000))
+    rng = np.random.default_rng(0)
+    index = rng.choice(len(corners), count, p=areas / areas.sum())
+    a, b = np.sqrt(rng.random((count, 1))), rng.random((count, 1))
+    tri = corners[index]
+    return tri[:, 0] * (1 - a) + tri[:, 1] * a * (1 - b) + tri[:, 2] * a * b, normals[index]
+
+
+def _tree(points):
+    tree = KDTree(len(points))
+    for i, p in enumerate(points):
+        tree.insert(p, i)
+    tree.balance()
+    return tree
+
+
+def _steady_normals(bm, tree, normals):
+    """Vertex normals averaged from nearby samples; thin triangles make the mesh's own ones unreliable."""
+    result = np.zeros((len(bm.verts), 3))
+    for v in bm.verts:
+        near = normals[[hit[1] for hit in tree.find_n(v.co, 24)]]
+        reference = near[np.argmax((near @ near.T).clip(0).sum(1))]
+        mean = near[near @ reference > -0.5].sum(0)  # keeps both sides of a sharp edge, not the back of a thin wall
+        result[v.index] = mean / np.linalg.norm(mean)
+    return result
+
+
+def _bend(bm, points, normals, vertex_normals, radius, bins):
+    """Strongest outward and inward bend per vertex. Measured per direction: a mean would cancel out on saddles."""
+    tree = _tree(points)
+    co = np.array([v.co[:] for v in bm.verts])
+    flat = np.cross(vertex_normals, [0.0, 0.0, 1.0])
+    flat[np.abs(vertex_normals[:, 2]) > 0.9] = np.cross(vertex_normals[np.abs(vertex_normals[:, 2]) > 0.9], [1.0, 0.0, 0.0])
+    side = flat / np.linalg.norm(flat, axis=1, keepdims=True)
+    across = np.cross(vertex_normals, side)
+    out, inward = np.zeros(len(co)), np.zeros(len(co))
+    for start in range(0, len(co), 4000):  # in blocks: numpy is only fast on many vertices at once
+        block = range(start, min(start + 4000, len(co)))
+        near = [[hit[1] for hit in tree.find_range(co[i], radius)] for i in block]
+        counts = np.array([len(n) for n in near])
+        owner = np.repeat(np.arange(len(block)), counts)
+        index = np.fromiter((i for n in near for i in n), int, counts.sum())
+        n = vertex_normals[owner + start]
+        facing = np.einsum('ij,ij->i', normals[index], n) > 0.1
+        owner, index, n = owner[facing], index[facing], n[facing]
+        offset = points[index] - co[owner + start]
+        height = np.einsum('ij,ij->i', offset, n)
+        x = np.einsum('ij,ij->i', offset, side[owner + start])
+        y = np.einsum('ij,ij->i', offset, across[owner + start])
+        which = owner * bins + (np.mod(np.arctan2(y, x), np.pi) / np.pi * bins).astype(int) % bins
+        shape = (len(block), bins)
+        spread = np.bincount(which, x * x + y * y, len(block) * bins).reshape(shape)
+        total = np.bincount(which, height, len(block) * bins).reshape(shape)
+        bend = 2 * total / (spread + 0.15 * spread.mean(1, keepdims=True) + 1e-30)
+        bend = (bend + 0.5 * np.roll(bend, 1, 1) + 0.5 * np.roll(bend, -1, 1)) / 2
+        enough = counts >= bins * 2
+        out[block] = np.where(enough, (-bend.min(1)).clip(0), 0) * radius
+        inward[block] = np.where(enough, bend.max(1).clip(0), 0) * radius
+    return np.array(analysis.smooth(bm, out, 2)), np.array(analysis.smooth(bm, inward, 2))
+
+
+def _occlusion(bm, vertex_normals, quad, rays=64):
+    tree = BVHTree.FromBMesh(bm)
+    dirs = analysis._hemisphere_dirs(rays)
+    ao = []
+    for v in bm.verts:
+        n = Vector(vertex_normals[v.index])
+        turn, origin = n.to_track_quat('Z', 'Y'), v.co + n * quad * 0.1
+        ao.append(sum(tree.ray_cast(origin, turn @ d, quad * 4.4)[0] is not None for d in dirs) / rays)
+    return np.array(analysis.smooth(bm, ao, 2))
+
+
+def _levels(values, areas, low, high, least):
+    """Like Levels in Photoshop: black below the `low` share of the surface, white above the `high` one."""
+    order = np.argsort(values)
+    share = np.cumsum(areas[order]) / areas.sum()
+    black, white = np.interp([low, high], share, values[order])
+    return np.clip((values - black) / (max(white, black + least) - black), 0, 1)
+
+
+def measure(bm, quad):
+    """(ridges, cavities): 0-1 per vertex. The mesh needs vertices closer together than a quad."""
+    bm.verts.index_update()
+    bm.verts.ensure_lookup_table()
+    points, normals = _samples(bm, quad)
+    vertex_normals = _steady_normals(bm, _tree(points), normals)
+    areas = np.array([sum(f.calc_area() for f in v.link_faces) for v in bm.verts])
+    ridge, cavity = _bend(bm, points, normals, vertex_normals, SMALL * quad, 6)
+    _, wide = _bend(bm, points[::3], normals[::3], vertex_normals, LARGE * quad, 8)
+    ao = _occlusion(bm, vertex_normals, quad)
+    return (_levels(ridge, areas, 0.70, 0.95, MIN_BEND),
+            np.maximum.reduce([_levels(cavity, areas, 0.86, 0.975, MIN_BEND),
+                               _levels(wide, areas, 0.72, 0.95, MIN_BEND * 2),
+                               _levels(ao, areas, 0.84, 0.985, 0.2) * 0.8]))
+
+
+def _connected(items, adjacent):
+    seen, stack = {items[0]}, [items[0]]
+    while stack:
+        for j in items:
+            if j not in seen and j in adjacent[stack[-1]]:
+                seen.add(j)
+                stack.append(j)
+                break
+        else:
+            stack.pop()
+    return len(seen) == len(items)
+
+
+def _thin(marked, order, neighbors, adjacent):
+    """Peel the marked band from its weakest vertices inwards, never breaking it, until one line is left."""
+    changed = True
+    while changed:
+        changed = False
+        for i in order:
+            if not marked[i]:
+                continue
+            inside = [j for j in neighbors[i] if marked[j]]
+            if not inside:
+                marked[i] = False
+            elif 1 < len(inside) < len(neighbors[i]) and _connected(inside, adjacent):
+                marked[i] = False
+                changed = True
+
+
+def _cut(graph, a, b):
+    graph[a].discard(b)
+    graph[b].discard(a)
+
+
+def _open_knots(graph, co, steps=6):
+    """Neighbouring vertices can stay joined in tiny loops: cut the longest sides of those."""
+    def joined(a, b):  # within a few steps, not counting the edge itself
+        front, seen = {a}, {a}
+        for step in range(steps):
+            front = {j for i in front for j in graph[i] if j not in seen and not (step == 0 and j == b)}
+            if b in front:
+                return True
+            seen |= front
+        return False
+
+    edges = sorted(((co[a] - co[b]).length, a, b) for a in graph for b in graph[a] if a < b)
+    for _, a, b in reversed(edges):
+        if joined(a, b):
+            _cut(graph, a, b)
+
+
+def _drop_spurs(graph, co, shortest):
+    """Remove the side branches shorter than `shortest`, one per crossing. Returns whether there were any."""
+    spurs = []
+    for tip in graph:
+        if len(graph[tip]) != 1:
+            continue
+        path, length = [tip], 0.0
+        while length <= shortest and (len(path) == 1 or len(graph[path[-1]]) == 2):
+            step = next(j for j in graph[path[-1]] if j not in path[-2:])
+            length += (co[step] - co[path[-1]]).length
+            path.append(step)
+        if length <= shortest and len(graph[path[-1]]) > 2:
+            spurs.append((length, path))
+    crossings = set()
+    for _, path in sorted(spurs):
+        if path[-1] not in crossings:
+            crossings.add(path[-1])
+            for pair in zip(path, path[1:]):
+                _cut(graph, *pair)
+    return bool(spurs)
+
+
+def _skeleton(values, threshold, neighbors, co, shortest):
+    """Centre line of the band above `threshold`: {vertex: its neighbours on the line}."""
+    marked = np.asarray(values) > threshold
+    order = [int(i) for i in np.argsort(values, kind="stable") if marked[i]]
+    _thin(marked, order, neighbors, [set(n) for n in neighbors])
+    graph = {i: {j for j in neighbors[i] if marked[j]} for i in order if marked[i]}
+    _open_knots(graph, co)
+    while _drop_spurs(graph, co, 2 * shortest):  # false branches wander from the centre to the edge of the band
+        pass
+    return {i: n for i, n in graph.items() if n}
+
+
+def _walk(graph, co):
+    """Split the graph into long lines that carry straight on through the crossings."""
+    used, found = set(), []
+
+    def ahead(path):
+        here = path[-1]
+        direction = (co[here] - co[path[max(0, len(path) - 5)]]).normalized()
+        best = (0.6 if len(graph[here]) != 2 else -2.0, None)
+        for j in graph[here]:
+            if frozenset((here, j)) not in used:
+                best = max(best, (direction.dot((co[j] - co[here]).normalized()), j), key=lambda x: x[0])
+        return best[1]
+
+    for start in sorted(graph, key=lambda i: (len(graph[i]) != 1, len(graph[i]) != 2)):
+        for second in list(graph[start]):
+            if frozenset((start, second)) in used:
+                continue
+            path = [start, second]
+            used.add(frozenset(path))
+            for _ in range(2):  # forwards, then from the other end
+                while path[0] != path[-1] and (step := ahead(path)) is not None:
+                    used.add(frozenset((path[-1], step)))
+                    path.append(step)
+                if path[0] == path[-1]:
+                    break
+                path.reverse()
+            found.append(path)
+    return found
+
+
+def lines(bm, values, threshold, min_length):
+    """Centre lines of the areas above `threshold`, as (k, 3) arrays. Rings repeat their first point."""
+    bm.verts.index_update()
+    neighbors = analysis._neighbors(bm)
+    co = [v.co.copy() for v in bm.verts]
+    graph = _skeleton(values, threshold, neighbors, co, min_length)
+    if not graph:
+        return []
+    surface = BVHTree.FromBMesh(bm)
+    co = {i: co[i] for i in graph}
+    for _ in range(25):
+        co = {i: surface.find_nearest((co[i] + (co[min(n)] + co[max(n)]) / 2) / 2)[0]
+              if len(n) == 2 else co[i] for i, n in graph.items()}
+    result = []
+    for path in _walk(graph, co):
+        points = [co[i] for i in path]
+        fixed = [len(graph[i]) > 2 for i in path]  # crossings, so the lines that meet there stay together
+        if sum((a - b).length for a, b in zip(points, points[1:])) < min_length:
+            continue
+        ring = path[0] == path[-1]
+        for _ in range(12):
+            if ring:
+                points, stay = points[-2:-1] + points + points[1:2], fixed
+            else:
+                stay = fixed[1:-1]
+            middle = [b if keep else surface.find_nearest(b / 2 + (a + c) / 4)[0]
+                      for a, b, c, keep in zip(points, points[1:], points[2:], stay)]
+            points = middle if ring else points[:1] + middle + points[-1:]
+        if ring:
+            points[-1] = points[0]
+        result.append(np.array([p[:] for p in points]))
+    return result
+
+
+def find(bm, quad):
+    """(ridge lines, cavity lines) of a model whose final faces will measure `quad`. Does not change `bm`."""
+    even = _even_copy(bm, 0.6 * quad)
+    try:
+        ridge, cavity = measure(even, quad)
+        return (lines(even, ridge, RIDGE, SHORTEST_RIDGE * quad),
+                lines(even, np.where(ridge > 0.3, 0, cavity), CAVITY, SHORTEST_CAVITY * quad))
+    finally:
+        even.free()
