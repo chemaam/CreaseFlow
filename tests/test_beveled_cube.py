@@ -114,86 +114,6 @@ def test_mark_sharp_beveled_cube():
     bm.free()
 
 
-def test_remesh_sharp_cube():
-    # 90 degree edges: above QuadriFlow's fixed 60 degree sharp angle, so they must survive exactly.
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=2.0)
-    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=9, use_grid_fill=True)
-    analysis.analyze(bm, rays=32, distance=0.5)
-    mesh = bpy.data.meshes.new("sharp_cube")
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new("sharp_cube", mesh)
-    bpy.context.scene.collection.objects.link(obj)
-    faces_before, objects_before = len(mesh.polygons), len(bpy.data.objects)
-
-    result = analysis.remesh(obj, target_faces=2000)
-
-    polys = result.data.polygons
-    assert all(len(p.vertices) == 4 for p in polys), "result should be all quads"
-    assert len(mesh.polygons) == faces_before, "original must stay untouched"
-    assert len(bpy.data.objects) == objects_before + 1, "only the result object should be added"
-
-    rb = bmesh.new()
-    rb.from_mesh(result.data)
-    rb.normal_update()
-    on_cube_edge = lambda co: sorted(abs(c) for c in co)[1] > 0.99  # two coords at +-1
-    sharp = [e for e in rb.edges if abs(e.calc_face_angle_signed(0.0)) > math.radians(30)]
-    print(f"remesh: {len(polys)} quads, {len(sharp)} sharp edges")
-    assert len(sharp) > 150, len(sharp)  # 12 edges of 2 m with ~0.11 m quads
-    assert all(on_cube_edge(v.co) for e in sharp for v in e.verts), "sharp edges must sit on the cube edges"
-    rb.free()
-
-    # Reduced copy + shrinkwrap onto the original: still all quads, still on the cube's edges.
-    small = analysis.remesh(obj, target_faces=1000, reduce_ratio=0.3)
-    rb = bmesh.new()
-    rb.from_mesh(small.data)
-    rb.normal_update()
-    sharp = [e for e in rb.edges if abs(e.calc_face_angle_signed(0.0)) > math.radians(30)]
-    print(f"remesh reduced: {len(small.data.polygons)} quads, {len(sharp)} sharp edges")
-    assert all(len(p.vertices) == 4 for p in small.data.polygons)
-    assert sharp and all(on_cube_edge(v.co) for e in sharp for v in e.verts)
-    rb.free()
-
-    # A cube with scan-style defects: an extra face on an edge (3 faces there) and a small hole.
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=2.0)
-    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=9, use_grid_fill=True)
-    bm.verts.ensure_lookup_table()
-    edge = next(e for e in bm.edges if e.calc_face_angle(0.0) < 0.1)
-    bm.faces.new((edge.verts[0], edge.verts[1], bm.verts.new(edge.verts[0].co + Vector((0, 0, 0.3)))))
-    bmesh.ops.delete(bm, geom=[next(f for f in bm.faces if f.calc_center_median().z > 0.99)], context='FACES_ONLY')
-    bad = sum(1 for e in bm.edges if len(e.link_faces) != 2)
-    analysis.analyze(bm, rays=16, distance=0.5)
-    damaged = bpy.data.meshes.new("damaged")
-    bm.to_mesh(damaged)
-    bm.free()
-    damaged_obj = bpy.data.objects.new("damaged", damaged)
-    bpy.context.scene.collection.objects.link(damaged_obj)
-    fixed = analysis.remesh(damaged_obj, target_faces=1000)
-    print(f"damaged cube: {bad} bad edges repaired -> {len(fixed.data.polygons)} quads")
-    assert bad > 0 and all(len(p.vertices) == 4 for p in fixed.data.polygons)
-
-    # Nothing left after repair (every face sat on a 3-face edge): must fail with a clear message.
-    fan = bpy.data.meshes.new("fan")
-    fan.from_pydata([(0, 0, 0), (0, 0, 1), (1, 0, 0), (0, 1, 0), (-1, 0, 0)], [], [(0, 1, 2), (0, 1, 3), (0, 1, 4)])
-    fan.color_attributes.new("crease_score", 'FLOAT_COLOR', 'POINT')
-    fan_obj = bpy.data.objects.new("fan", fan)
-    bpy.context.scene.collection.objects.link(fan_obj)
-    try:
-        analysis.remesh(fan_obj, target_faces=100)
-        assert False, "an unrepairable mesh should fail"
-    except RuntimeError as err:
-        print(f"unrepairable: {err}")
-
-    bare = bpy.data.objects.new("bare", bpy.data.meshes.new("bare"))
-    try:
-        analysis.remesh(bare)
-        assert False, "remesh without analysis should fail"
-    except ValueError:
-        pass
-
-
 def test_noisy_beveled_cube():
     # Photogrammetry-like noise: every vertex pushed up to +-2 cm along its normal, on a 10 cm grid.
     bm = bmesh.new()
@@ -261,5 +181,4 @@ test_reduced_dense_cube()
 test_concave_valley()
 test_score_beveled_cube()
 test_mark_sharp_beveled_cube()
-test_remesh_sharp_cube()
 print("OK")

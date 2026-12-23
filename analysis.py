@@ -2,13 +2,9 @@
 """Crease analysis and remeshing. No UI code here, so it runs in background mode."""
 
 import math
-import os
-import subprocess
-import tempfile
 
 import bmesh
 import bpy
-import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
@@ -118,33 +114,13 @@ def mark_sharp(bm, scores, threshold=0.5, min_angle=math.radians(20)):
     return count
 
 
-def denoise(bm, scores, iterations=10, strength=0.5):
-    """Move each vertex toward its neighbours' average, weighted by (1 - score).
-
-    Flat/noisy areas (score 0) get smoothed, creases (score 1) stay put, so noise
-    drops under QuadriFlow's fixed 60 degree sharp-detection angle while real edges don't.
-    """
-    neighbors = _neighbors(bm)
-    verts = list(bm.verts)
-    for _ in range(iterations):
-        new = []
-        for v, nb, s in zip(verts, neighbors, scores):
-            if not nb:
-                new.append(v.co.copy())
-                continue
-            avg = sum((verts[j].co for j in nb), Vector()) / len(nb)
-            new.append(v.co.lerp(avg, strength * (1.0 - s)))
-        for v, co in zip(verts, new):
-            v.co = co
-
-
 def repair_manifold(bm, rounds=3, max_hole=16, keep_open=False):
-    """Make the mesh manifold for QuadriFlow: drop faces on edges shared by 3+ faces, fill the holes.
+    """Make the mesh manifold: drop faces on edges shared by 3+ faces, fill the holes.
 
     Scans and AI meshes often have a few such defects (e.g. 33 bad edges in 2.4 million),
-    and a single one makes QuadriFlow refuse the whole mesh. Returns how many bad edges it found.
+    which the engine cannot work with. Returns how many bad edges it found.
     Only small holes (up to `max_hole` edges) are filled: big openings are usually intended
-    (open bottoms, scan borders) and QuadriFlow keeps those as boundaries.
+    (open bottoms, scan borders).
     keep_open: only fill the holes left by the dropped faces, not the ones the mesh already had.
     """
     already_open = {e for e in bm.edges if e.is_boundary} if keep_open else set()
@@ -163,7 +139,7 @@ def repair_manifold(bm, rounds=3, max_hole=16, keep_open=False):
 def decimate_bm(bm, ratio):
     """A reduced copy of bm (Decimate Collapse): flat areas lose triangles first, edges survive.
 
-    Big scans (millions of triangles) make the analysis and QuadriFlow very slow, and
+    Big scans (millions of triangles) make the analysis and the remesh very slow, and
     finding the main creases doesn't need every small bump. Caller frees the result.
     """
     mesh = bpy.data.meshes.new("_creaseflow_decimate")
@@ -188,120 +164,6 @@ def transfer_scores(src_bm, scores, dst_bm):
         tree.insert(v.co, i)
     tree.balance()
     return [scores[tree.find(v.co)[1]] for v in dst_bm.verts]
-
-
-def mesh_to_arrays(mesh):
-    """Positions and faces as numpy arrays, to hand a mesh to another Blender process."""
-    co = np.empty(len(mesh.vertices) * 3, np.float32)
-    mesh.vertices.foreach_get("co", co)
-    corners = np.empty(len(mesh.loops), np.int32)
-    mesh.loops.foreach_get("vertex_index", corners)
-    sizes = np.empty(len(mesh.polygons), np.int32)
-    mesh.polygons.foreach_get("loop_total", sizes)
-    return {"co": co, "corners": corners, "sizes": sizes}
-
-
-def mesh_from_arrays(name, data):
-    faces = np.split(data["corners"], np.cumsum(data["sizes"])[:-1]) if len(data["sizes"]) else []
-    mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(data["co"].reshape(-1, 3).tolist(), [], [f.tolist() for f in faces])
-    return mesh
-
-
-def _quadriflow_isolated(obj, target_faces, timeout, tries):
-    """QuadriFlow in a separate background Blender: it sometimes never finishes, and an
-    in-process call can't be stopped. Kill it after `timeout` seconds and retry with the next seed.
-    Replaces obj.data with the result."""
-    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "quadriflow_worker.py")
-    with tempfile.TemporaryDirectory() as tmp:
-        src, dst = os.path.join(tmp, "in.npz"), os.path.join(tmp, "out.npz")
-        np.savez(src, **mesh_to_arrays(obj.data))
-        for seed in range(tries):
-            cmd = [bpy.app.binary_path, "-b", "--factory-startup", "--python-exit-code", "3",
-                   "--python", worker, "--", src, dst, str(target_faces), str(seed)]
-            try:
-                proc = subprocess.run(cmd, timeout=timeout, capture_output=True)
-            except subprocess.TimeoutExpired:  # run() has already killed the hung Blender
-                continue
-            if proc.returncode != 0:  # not seed-dependent, so don't retry
-                log = (proc.stdout + proc.stderr).decode(errors="replace").splitlines()
-                if any("QuadriFlow refused" in line for line in log):
-                    reason = next((l for l in log if "QuadriFlow:" in l), "").split("QuadriFlow:")[-1].strip()
-                    raise RuntimeError(f"QuadriFlow refused the mesh: {reason or 'it must be manifold'}. "
-                                       "Check Select > All by Trait > Non Manifold")
-                errors = [l for l in log if "Error" in l] or log[-1:]
-                raise RuntimeError(f"QuadriFlow worker failed (exit {proc.returncode}): {' | '.join(errors[-2:])}")
-            with np.load(dst) as data:
-                new = mesh_from_arrays(obj.data.name, data)
-            old, obj.data = obj.data, new
-            bpy.data.meshes.remove(old)
-            return
-    raise RuntimeError(f"QuadriFlow did not finish in {tries} tries of {timeout} s: "
-                       "raise the time limit or change the target face count")
-
-
-def remesh(obj, target_faces=5000, denoise_iterations=10, denoise_strength=0.5, timeout=120, tries=3,
-           reduce_ratio=1.0, fit_original=True):
-    """Option A remesh: denoise a copy guided by crease_score, QuadriFlow it, shrinkwrap the result.
-
-    reduce_ratio < 1 decimates the copy first (much faster on big scans).
-    fit_original: shrinkwrap onto the original surface (keeps detail) instead of the denoised copy
-    (smoother, but melts fine features on organic shapes).
-    The original object is never modified. Returns the new object "<name>_CreaseFlow".
-    """
-    if "crease_score" not in obj.data.color_attributes:
-        raise ValueError("Run the crease analysis first (no 'crease_score' attribute)")
-
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    if reduce_ratio < 1.0:
-        layer = bm.verts.layers.float_color["crease_score"]
-        small = decimate_bm(bm, reduce_ratio)
-        write_score(small, transfer_scores(bm, [v[layer][0] for v in bm.verts], small))
-        bm.free()
-        bm = small
-    # QuadriFlow rejects zero-area faces (stacked verts, common in scans/AI meshes) as "non-manifold".
-    size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
-    bmesh.ops.dissolve_degenerate(bm, dist=size * 1e-5, edges=bm.edges[:])
-    repair_manifold(bm)
-    layer = bm.verts.layers.float_color["crease_score"]  # stored in the mesh, so it survives the repairs
-    denoise(bm, [v[layer][0] for v in bm.verts], denoise_iterations, denoise_strength)
-    clean = bpy.data.meshes.new(obj.name + "_denoised")
-    bm.to_mesh(clean)
-    bm.free()
-
-    collection = obj.users_collection[0]
-    target = bpy.data.objects.new(clean.name, clean)
-    result = bpy.data.objects.new(obj.name + "_CreaseFlow", clean.copy())
-    for o in (target, result):
-        o.matrix_world = obj.matrix_world
-        collection.objects.link(o)
-
-    try:
-        _quadriflow_isolated(result, target_faces, timeout, tries)
-        quads = sum(len(p.vertices) == 4 for p in result.data.polygons)
-        if quads < 0.9 * len(result.data.polygons):
-            raise RuntimeError(f"QuadriFlow returned only {quads} quads of {len(result.data.polygons)} faces")
-
-        # Stick the new verts onto the clean surface, then bake the modifier into the mesh.
-        mod = result.modifiers.new("CreaseFlow Shrinkwrap", 'SHRINKWRAP')
-        mod.target = obj if fit_original else target
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        applied = bpy.data.meshes.new_from_object(result.evaluated_get(depsgraph))
-        old = result.data
-        result.modifiers.remove(mod)
-        result.data = applied
-        applied.name = result.name
-        bpy.data.meshes.remove(old)
-    except Exception:
-        mesh = result.data  # don't leave a half-made object behind
-        bpy.data.objects.remove(result)
-        bpy.data.meshes.remove(mesh)
-        raise
-    finally:
-        bpy.data.objects.remove(target)
-        bpy.data.meshes.remove(clean)
-    return result
 
 
 def analyze(bm, rays=32, distance=1.0, iterations=2, ao_full=0.3, angle_full=math.radians(30), reduce_ratio=1.0):

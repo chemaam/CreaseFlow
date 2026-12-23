@@ -32,5 +32,5 @@ modal consulta su avance.
   Ruido de 0,004 (12 % de la arista): 99 % frente a 100 %. Ruido de 0,01 (30 %): 58 % frente a 86 %; con Reducir malla
   a 0,1, 79 % frente a 81 %. Limpiar el ruido antes del motor: 68 %.
 - [x] 4a. Operador modal, panel, README y manifiesto. Prueba: `test_addon.py`.
-- [ ] 4b. Borrar QuadriFlow (código, worker y prueba). Nada del botón lo usa; espera a la tarea 3 o al visto bueno del usuario.
+- [x] 4b. Borrar QuadriFlow (código, worker y prueba), con el visto bueno del usuario aunque la tarea 3 siga abierta.
 - [x] 5. Zip instalado en un Blender limpio y botón probado con la pieza real.

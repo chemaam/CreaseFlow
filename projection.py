@@ -75,7 +75,7 @@ class SurfaceProjector:
         out = P.copy()
         ok = np.zeros(len(P), dtype=bool)
         cs = self.normal_cos
-        # shortcut: one Python call per point; fine for QuadriFlow outputs (~tens of k verts), vectorize if it gets slow.
+        # shortcut: one Python call per point; fine for remeshed results (~tens of k verts), vectorize if it gets slow.
         for i in range(len(P)):
             p = Vector(P[i] - self.origin)
             n = Vector(N[i])
