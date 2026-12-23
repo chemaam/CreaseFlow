@@ -220,7 +220,7 @@ def test_rough_edge_is_followed():
     out, faces = engine.finish(*engine.run(*arrays(bm), triangles=4230, ridges=lines, cavities=cavities), bm, lines, quad)
     covered = quality.ridge_coverage(out, faces, lines, quad)
     print("faces", len(faces), "rough edge covered %.2f" % covered)
-    assert covered > 0.6, "a chipped corner needs one clean loop, not a copy of every chip"
+    assert covered > 0.8, "a chipped corner needs one clean loop, not a copy of every chip"
 
 
 def test_far_and_small():
