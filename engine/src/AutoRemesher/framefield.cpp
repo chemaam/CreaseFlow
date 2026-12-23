@@ -101,13 +101,30 @@ bool FrameField::create(const SurfaceMesh& mesh, double sharpEdgeDegrees,
     for (size_t faceIndex = 0; faceIndex < faces; ++faceIndex)
         for (size_t cornerIndex = 3 * faceIndex; cornerIndex < 3 * faceIndex + 3; ++cornerIndex) {
             const size_t oppositeCornerIndex = mesh.oppositeCorner(cornerIndex);
-            if (oppositeCornerIndex != SurfaceMesh::npos && std::fabs(mesh.normalAngle(cornerIndex)) <= sharpRadians)
+            if (oppositeCornerIndex != SurfaceMesh::npos && std::fabs(mesh.normalAngle(cornerIndex)) <= sharpRadians && !mesh.isRidgeCorner(cornerIndex))
                 continue;
             const double fieldAngle = kSymmetry * tangentAngle(mesh.edgeVector(cornerIndex), facetBases[faceIndex]);
             periodic[2 * faceIndex] = std::cos(fieldAngle);
             periodic[2 * faceIndex + 1] = std::sin(fieldAngle);
             locked[faceIndex] = 1;
         }
+
+    if (nullptr != mesh.guides() && !mesh.guides()->cavitySegments().empty()) {
+        const double reach = mesh.averageEdgeLength();
+        for (size_t faceIndex = 0; faceIndex < faces; ++faceIndex) {
+            if (locked[faceIndex])
+                continue;
+            const auto& t = mesh.triangle(faceIndex);
+            const Vector3 center = (mesh.position(t[0]) + mesh.position(t[1]) + mesh.position(t[2])) / 3.0;
+            Vector3 along;
+            if (distanceToSegments(mesh.guides()->cavitySegments(), center, &along) > reach)
+                continue;
+            const double fieldAngle = kSymmetry * tangentAngle(along, facetBases[faceIndex]);
+            periodic[2 * faceIndex] = std::cos(fieldAngle);
+            periodic[2 * faceIndex + 1] = std::sin(fieldAngle);
+            locked[faceIndex] = 1;
+        }
+    }
 
     std::vector<std::array<double, 6>> vertexTensor(mesh.vertexCount());
     tbb::parallel_for(tbb::blocked_range<size_t>(0, vertexTensor.size()), [&](const tbb::blocked_range<size_t>& range) {

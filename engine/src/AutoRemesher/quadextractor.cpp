@@ -1638,6 +1638,15 @@ void QuadExtractor::smoothAndProject(size_t iterations,
     // Both passes below already read one buffer and write another, and the
     // projection only reads the bounding box tree, so each vertex is independent
     // and the parallel result is the same as the serial one.
+    // Vertices that sit on a ridge may only slide along it.
+    std::vector<char> onRidge(m_remeshedVertices.size(), 0);
+    if (nullptr != m_guides && !m_guides->ridgeSegments().empty()) {
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, onRidge.size()), [&](const tbb::blocked_range<size_t>& range) {
+            for (size_t i = range.begin(); i != range.end(); ++i)
+                onRidge[i] = distanceToSegments(m_guides->ridgeSegments(), m_remeshedVertices[i]) < 0.04 * averageEdgeLength;
+        });
+    }
+
     const double smoothFactor = 0.5;
     for (size_t iteration = 0; iteration < iterations; ++iteration) {
         std::vector<Vector3> smoothedVertices(m_remeshedVertices);
@@ -1647,9 +1656,16 @@ void QuadExtractor::smoothAndProject(size_t iterations,
                     if (locked[i] || neighbors[i].empty())
                         continue;
                     Vector3 center;
-                    for (const auto& neighbor : neighbors[i])
+                    size_t used = 0;
+                    for (const auto& neighbor : neighbors[i]) {
+                        if (onRidge[i] && !onRidge[neighbor])
+                            continue;
                         center += m_remeshedVertices[neighbor];
-                    center /= (double)neighbors[i].size();
+                        ++used;
+                    }
+                    if (onRidge[i] && used != 2)
+                        continue; // where a ridge ends or several meet
+                    center /= (double)used;
                     smoothedVertices[i] = m_remeshedVertices[i] + smoothFactor * (center - m_remeshedVertices[i]);
                 }
             });
@@ -1659,7 +1675,10 @@ void QuadExtractor::smoothAndProject(size_t iterations,
                     if (locked[i] || neighbors[i].empty())
                         continue;
                     Vector3 projected;
-                    if (projectToTargetMesh(smoothedVertices[i], &projected))
+                    if (onRidge[i]) {
+                        distanceToSegments(m_guides->ridgeSegments(), smoothedVertices[i], nullptr, &projected);
+                        smoothedVertices[i] = projected;
+                    } else if (projectToTargetMesh(smoothedVertices[i], &projected))
                         smoothedVertices[i] = projected;
                 }
             });

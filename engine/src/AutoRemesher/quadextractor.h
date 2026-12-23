@@ -19,6 +19,7 @@
  */
 #ifndef AUTO_REMESHER_QUAD_EXTRACTOR_H
 #define AUTO_REMESHER_QUAD_EXTRACTOR_H
+#include "guides.h"
 #include <AutoRemesher/Progress>
 #include <AutoRemesher/Vector2>
 #include <AutoRemesher/Vector3>
@@ -81,6 +82,8 @@ public:
         return m_extractedConnectionMoved;
     }
 
+    void setGuides(const Guides* guides) { m_guides = guides; }
+
     bool extract();
 
 private:
@@ -92,6 +95,7 @@ private:
         int integer = 0;
     };
 
+    const Guides* m_guides = nullptr;
     const std::vector<Vector3>* m_vertices = nullptr;
     const std::vector<std::vector<size_t>>* m_triangles = nullptr;
     const std::vector<std::vector<Vector2>>* m_triangleUvs = nullptr;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// creaseflow_engine IN.obj OUT.obj --triangles N [--sharp DEGREES]
+// creaseflow_engine IN.obj OUT.obj --triangles N [--ridges R.txt] [--cavities C.txt] [--sharp DEGREES]
+// Ridge and cavity files hold one line per row: x y z x y z ...
 // Exit code: 0 done, 2 failed with "error: reason" on stderr.
 #include <AutoRemesher/AutoRemesher>
 #include <cstdio>
@@ -11,18 +12,40 @@
 
 using AutoRemesher::Vector3;
 
+// Triangles per quad side in the intermediate mesh. With 1, ridges closer than a quad share vertices and get mixed up;
+// above 2 only the time grows.
+static const double kDetail = 2.0;
+
 static int fail(const std::string& reason)
 {
     std::fprintf(stderr, "\nerror: %s\n", reason.c_str());
     return 2;
 }
 
+static bool readLines(const char* path, std::vector<AutoRemesher::Polyline>* lines)
+{
+    std::ifstream in(path);
+    if (!in)
+        return false;
+    for (std::string row; std::getline(in, row);) {
+        std::istringstream s(row);
+        AutoRemesher::Polyline line;
+        double x, y, z;
+        while (s >> x >> y >> z)
+            line.push_back(Vector3(x, y, z));
+        if (line.size() > 1)
+            lines->push_back(line);
+    }
+    return true;
+}
+
 static int run(int argc, char** argv)
 {
     if (argc < 3)
-        return fail("usage: creaseflow_engine IN.obj OUT.obj --triangles N [--sharp DEGREES]");
+        return fail("usage: creaseflow_engine IN.obj OUT.obj --triangles N [--ridges R.txt] [--cavities C.txt] [--sharp DEGREES]");
     int triangles = 0;
     double sharp = 60.0;
+    std::vector<AutoRemesher::Polyline> ridges, cavities;
     for (int i = 3; i < argc; i += 2) {
         const std::string option = argv[i];
         if (i + 1 >= argc)
@@ -31,7 +54,10 @@ static int run(int argc, char** argv)
             triangles = std::atoi(argv[i + 1]);
         else if (option == "--sharp")
             sharp = std::atof(argv[i + 1]);
-        else
+        else if (option == "--ridges" || option == "--cavities") {
+            if (!readLines(argv[i + 1], option == "--ridges" ? &ridges : &cavities))
+                return fail("cannot read " + std::string(argv[i + 1]));
+        } else
             return fail("unknown option " + option);
     }
     if (triangles <= 0)
@@ -63,8 +89,9 @@ static int run(int argc, char** argv)
 
     AutoRemesher::AutoRemesher remesher(vertices, faces);
     remesher.setSharpEdgeDegrees(sharp);
-    remesher.setScaling(1.0);
-    remesher.setTargetTriangleCount(triangles);
+    remesher.setGuides(AutoRemesher::Guides(ridges, cavities));
+    remesher.setScaling(kDetail);
+    remesher.setTargetTriangleCount(static_cast<size_t>(triangles * kDetail * kDetail));
     if (!remesher.remesh() || remesher.remeshedQuads().empty())
         return fail("no quads could be extracted");
 

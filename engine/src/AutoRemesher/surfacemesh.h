@@ -22,6 +22,7 @@
 #ifndef AUTO_REMESHER_SURFACE_MESH_H
 #define AUTO_REMESHER_SURFACE_MESH_H
 
+#include "guides.h"
 #include <AutoRemesher/Vector2>
 #include <AutoRemesher/Vector3>
 #include <array>
@@ -58,7 +59,15 @@ public:
     double normalAngle(size_t corner) const;
     double averageEdgeLength() const;
 
+    void setGuides(const Guides* guides) { m_guides = guides; }
+    const Guides* guides() const { return m_guides; }
+    bool isRidgeCorner(size_t corner) const
+    {
+        return nullptr != m_guides && m_guides->isRidgeEdge(cornerVertex(corner), cornerVertex(nextCorner(corner)));
+    }
+
 private:
+    const Guides* m_guides = nullptr;
     std::vector<Vector3> m_positions;
     std::vector<std::array<size_t, 3>> m_triangles;
     std::vector<size_t> m_oppositeCorners;

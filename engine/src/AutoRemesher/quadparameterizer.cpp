@@ -80,7 +80,7 @@ namespace {
     int edgeConstraint(const SurfaceMesh& mesh, size_t c, const std::vector<Vector3>& field,
         const std::vector<Vector3>& normals, double hardEdgeDegrees)
     {
-        if (mesh.oppositeCorner(c) != SurfaceMesh::npos && std::fabs(mesh.normalAngle(c)) * 180.0 / M_PI < hardEdgeDegrees)
+        if (mesh.oppositeCorner(c) != SurfaceMesh::npos && std::fabs(mesh.normalAngle(c)) * 180.0 / M_PI < hardEdgeDegrees && !mesh.isRidgeCorner(c))
             return ConstraintNone;
         const size_t f = mesh.cornerFace(c);
         const Vector3 edge = unit(mesh.edgeVector(c), Vector3(1, 0, 0));
@@ -647,7 +647,8 @@ bool QuadParameterizer::parameterize(const std::vector<Vector3>& vertices,
     const std::vector<double>* faceScaling,
     const std::vector<double>* faceScalingU,
     const std::vector<double>* faceScalingV,
-    const ProgressHandler* progressHandler)
+    const ProgressHandler* progressHandler,
+    const Guides* guides)
 {
     const auto report = [progressHandler](float fraction, const char* name) {
         if (nullptr != progressHandler && *progressHandler)
@@ -658,6 +659,7 @@ bool QuadParameterizer::parameterize(const std::vector<Vector3>& vertices,
         return false;
     report(0.0f, "Initializing cover field");
     SurfaceMesh mesh(vertices, triangles);
+    mesh.setGuides(guides);
     if (mesh.faceCount() != triangles.size())
         return false;
     const size_t corners = mesh.cornerCount();

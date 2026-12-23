@@ -357,6 +357,7 @@ bool Parameterizer::parameterize()
     // The parameterization pipeline uses the triangle/corner mesh;
     // no attribute-backed interchange mesh is constructed.
     SurfaceMesh topology(*m_vertices, *m_triangles);
+    topology.setGuides(m_guides);
     if (topology.faceCount() != m_triangles->size()) {
         std::cerr << "Topology rejected a non-triangle face" << std::endl;
         return false;
@@ -407,7 +408,7 @@ bool Parameterizer::parameterize()
     if (!QuadParameterizer::parameterize(*m_vertices, *m_triangles,
             &field, m_scaling, m_sharpEdgeDegrees, &cover,
             &faceScalingField, &faceScalingU, &faceScalingV,
-            coverProgress ? &coverProgress : nullptr)) {
+            coverProgress ? &coverProgress : nullptr, m_guides)) {
         std::cerr << "Quad cover solve failed" << std::endl;
         return false;
     }

@@ -19,6 +19,7 @@
  */
 #ifndef AUTO_REMESHER_PARAMETERIZER_H
 #define AUTO_REMESHER_PARAMETERIZER_H
+#include "guides.h"
 #include <AutoRemesher/Progress>
 #include <AutoRemesher/Vector2>
 #include <AutoRemesher/Vector3>
@@ -95,9 +96,12 @@ public:
         m_progressHandler = std::move(progressHandler);
     }
 
+    void setGuides(const Guides* guides) { m_guides = guides; }
+
     bool parameterize();
 
 private:
+    const Guides* m_guides = nullptr;
     const std::vector<Vector3>* m_vertices = nullptr;
     const std::vector<std::vector<size_t>>* m_triangles = nullptr;
     const std::vector<Vector3>* m_triangleFieldVectors = nullptr;

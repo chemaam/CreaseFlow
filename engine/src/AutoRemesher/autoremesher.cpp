@@ -599,6 +599,7 @@ bool AutoRemesher::remesh()
         double anisotropy;
         double sharpEdgeDegrees;
         double smoothNormalDegrees;
+        Guides guides;
     };
 
     if (nullptr != m_progressHandler)
@@ -626,6 +627,7 @@ bool AutoRemesher::remesh()
                     context.triangles.push_back(std::move(triangle));
                 }
 
+                context.guides = m_guides;
                 context.scaling = m_scaling;
                 context.voxelSize = m_voxelSize;
                 context.adaptivity = m_adaptivity;
@@ -690,6 +692,7 @@ bool AutoRemesher::remesh()
                     auto t1 = std::chrono::high_resolution_clock::now();
                     *m_resampleTime += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
 
+                    ctx.guides.embedRidges(&ctx.vertices, ctx.triangles);
                     (*m_islandVertices)[i] = ctx.vertices;
                     (*m_islandTriangles)[i] = ctx.triangles;
 
@@ -806,6 +809,7 @@ bool AutoRemesher::remesh()
                 thread.parameterizer = std::make_unique<Parameterizer>(&vertices,
                     &triangles,
                     nullptr);
+                thread.parameterizer->setGuides(&thread.island->guides);
                 thread.parameterizer->setProgressHandler(
                     thread.autoRemesher->makeStageProgress(thread.islandIndex,
                         islandResampleEnd, islandParameterizeEnd, 0.0f));
@@ -847,6 +851,7 @@ bool AutoRemesher::remesh()
                     thread.remesher = std::make_unique<QuadExtractor>(&vertices,
                         &triangles,
                         uvs.get());
+                    thread.remesher->setGuides(&thread.island->guides);
                     thread.remesher->setOriginalTriangleUvs(&thread.capturedOriginalUvs);
                     thread.remesher->setSingularVertices(&thread.capturedSingularVertexIndices);
                     thread.remesher->setProgressHandler(

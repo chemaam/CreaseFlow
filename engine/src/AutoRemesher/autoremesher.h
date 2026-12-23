@@ -22,6 +22,7 @@
 #ifndef AUTO_REMESHER_AUTO_REMESHER_H
 #define AUTO_REMESHER_AUTO_REMESHER_H
 #include <AutoRemesher/Progress>
+#include "guides.h"
 #include <AutoRemesher/Vector3>
 #include <atomic>
 #include <chrono>
@@ -56,6 +57,11 @@ public:
     void setTargetTriangleCount(size_t targetTriangleCount)
     {
         m_targetTriangleCount = targetTriangleCount;
+    }
+
+    void setGuides(const Guides& guides)
+    {
+        m_guides = guides;
     }
 
     void setScaling(double scaling)
@@ -197,6 +203,7 @@ public:
     };
 
 private:
+    Guides m_guides;
     std::vector<Vector3> m_vertices;
     std::vector<std::vector<size_t>> m_triangles;
     std::vector<Vector3> m_remeshedVertices;
