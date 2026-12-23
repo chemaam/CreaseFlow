@@ -110,7 +110,7 @@ bool FrameField::create(const SurfaceMesh& mesh, double sharpEdgeDegrees,
         }
 
     if (nullptr != mesh.guides() && !mesh.guides()->cavitySegments().empty()) {
-        const double reach = mesh.averageEdgeLength();
+        const double reach = 2.0 * mesh.averageEdgeLength(); // about one quad, see kDetail in main.cpp
         for (size_t faceIndex = 0; faceIndex < faces; ++faceIndex) {
             if (locked[faceIndex])
                 continue;
