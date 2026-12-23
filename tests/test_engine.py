@@ -106,7 +106,7 @@ def test_cavity_direction():
         out, faces = engine.run(verts, tris, triangles=6000, cavities=cavities)
         deviation.append(quality.line_deviation(out, faces, [ring], 0.8 * quad_size(bm, len(faces))).mean())
     print("ring deviation without and with the line:", np.round(deviation, 1))
-    assert deviation[1] < 6 and deviation[1] < deviation[0] * 0.7
+    assert deviation[1] < 8 and deviation[1] < deviation[0] * 0.5  # a full closed loop measured 7 in the prototype
 
 
 if __name__ == "__main__":
