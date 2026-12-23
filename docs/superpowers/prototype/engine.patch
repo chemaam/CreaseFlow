@@ -1,0 +1,347 @@
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/build.bat eng/build.bat
+--- ref/autoremesher/build.bat	1969-12-31 18:00:00.000000000 -0600
++++ eng/build.bat	2026-12-23 08:44:12.448834000 -0600
+@@ -0,0 +1,6 @@
++@echo off
++call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul
++set P=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake
++cd /d %~dp0
++"%P%\CMake\bin\cmake.exe" -G Ninja -DCMAKE_MAKE_PROGRAM="%P%\Ninja\ninja.exe" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -S . -B b || exit /b 1
++"%P%\Ninja\ninja.exe" -C b -j 12 cf_engine
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/CMakeLists.txt eng/CMakeLists.txt
+--- ref/autoremesher/CMakeLists.txt	1969-12-31 18:00:00.000000000 -0600
++++ eng/CMakeLists.txt	2026-12-23 08:44:12.351839900 -0600
+@@ -0,0 +1,15 @@
++cmake_minimum_required(VERSION 3.12)
++project(cf CXX)
++set(CMAKE_CXX_STANDARD 14)
++set(TBB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
++set(TBB_BUILD_STATIC ON CACHE BOOL "" FORCE)
++set(TBB_BUILD_TBBMALLOC OFF CACHE BOOL "" FORCE)
++set(TBB_BUILD_TBBMALLOC_PROXY OFF CACHE BOOL "" FORCE)
++set(TBB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
++add_subdirectory(thirdparty/tbb)
++file(GLOB S src/AutoRemesher/*.cpp thirdparty/isotropicremesher/*.cpp)
++add_executable(cf_engine src/cf_main.cpp ${S} thirdparty/meshoptimizer/src/simplifier.cpp thirdparty/meshoptimizer/src/indexgenerator.cpp)
++target_include_directories(cf_engine PRIVATE include src thirdparty/eigen thirdparty/isotropicremesher thirdparty/meshoptimizer/src thirdparty/tbb/include)
++target_compile_definitions(cf_engine PRIVATE _USE_MATH_DEFINES NOMINMAX __TBB_NO_IMPLICIT_LINKAGE=1)
++target_compile_options(cf_engine PRIVATE /bigobj /EHsc /fp:fast)
++target_link_libraries(cf_engine PRIVATE tbb_static)
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/autoremesher.cpp eng/src/AutoRemesher/autoremesher.cpp
+--- ref/autoremesher/src/AutoRemesher/autoremesher.cpp	2026-12-23 08:28:32.389774000 -0600
++++ eng/src/AutoRemesher/autoremesher.cpp	2026-12-23 09:36:35.259490500 -0600
+@@ -24,6 +24,7 @@
+ #include <AutoRemesher/MeshSeparator>
+ #include <AutoRemesher/Parameterizer>
+ #include <AutoRemesher/QuadExtractor>
++#include "guides.h"
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
+@@ -690,6 +691,7 @@
+                     auto t1 = std::chrono::high_resolution_clock::now();
+                     *m_resampleTime += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+ 
++                    Guides::get().embed(ctx.vertices, ctx.triangles); // spike: single island only
+                     (*m_islandVertices)[i] = ctx.vertices;
+                     (*m_islandTriangles)[i] = ctx.triangles;
+ 
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/framefield.cpp eng/src/AutoRemesher/framefield.cpp
+--- ref/autoremesher/src/AutoRemesher/framefield.cpp	2026-12-23 08:28:32.392633700 -0600
++++ eng/src/AutoRemesher/framefield.cpp	2026-12-23 09:36:35.258490800 -0600
+@@ -23,6 +23,8 @@
+ 
+ #include <AutoRemesher/ConstrainedLeastSquares>
+ #include <AutoRemesher/SurfaceMesh>
++#include "guides.h"
++#include <cstdio>
+ #include <Eigen/Eigenvalues>
+ #include <algorithm>
+ #include <array>
+@@ -101,7 +103,7 @@
+     for (size_t faceIndex = 0; faceIndex < faces; ++faceIndex)
+         for (size_t cornerIndex = 3 * faceIndex; cornerIndex < 3 * faceIndex + 3; ++cornerIndex) {
+             const size_t oppositeCornerIndex = mesh.oppositeCorner(cornerIndex);
+-            if (oppositeCornerIndex != SurfaceMesh::npos && std::fabs(mesh.normalAngle(cornerIndex)) <= sharpRadians)
++            if (oppositeCornerIndex != SurfaceMesh::npos && std::fabs(mesh.normalAngle(cornerIndex)) <= sharpRadians && !Guides::get().isHard(mesh.cornerVertex(cornerIndex), mesh.cornerVertex(mesh.nextCorner(cornerIndex))))
+                 continue;
+             const double fieldAngle = kSymmetry * tangentAngle(mesh.edgeVector(cornerIndex), facetBases[faceIndex]);
+             periodic[2 * faceIndex] = std::cos(fieldAngle);
+@@ -109,6 +111,22 @@
+             locked[faceIndex] = 1;
+         }
+ 
++    size_t guided = 0;
++    for (size_t faceIndex = 0; faceIndex < faces && !Guides::get().segments.empty(); ++faceIndex) {
++        if (locked[faceIndex]) continue;
++        const auto& t = mesh.triangle(faceIndex);
++        const Vector3 center = (mesh.position(t[0]) + mesh.position(t[1]) + mesh.position(t[2])) / 3.0;
++        Vector3 dir;
++        if (Guides::get().nearest(center, &dir) > Guides::get().radius)
++            continue;
++        const double fieldAngle = kSymmetry * tangentAngle(dir, facetBases[faceIndex]);
++        periodic[2 * faceIndex] = std::cos(fieldAngle);
++        periodic[2 * faceIndex + 1] = std::sin(fieldAngle);
++        locked[faceIndex] = 1;
++        ++guided;
++    }
++    std::fprintf(stderr, "GUIDED %zu of %zu avgEdge %g\n", guided, faces, mesh.averageEdgeLength());
++
+     std::vector<std::array<double, 6>> vertexTensor(mesh.vertexCount());
+     tbb::parallel_for(tbb::blocked_range<size_t>(0, vertexTensor.size()), [&](const tbb::blocked_range<size_t>& range) {
+         for (size_t vertexIndex = range.begin(); vertexIndex != range.end(); ++vertexIndex)
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/guides.h eng/src/AutoRemesher/guides.h
+--- ref/autoremesher/src/AutoRemesher/guides.h	1969-12-31 18:00:00.000000000 -0600
++++ eng/src/AutoRemesher/guides.h	2026-12-23 09:36:35.213477700 -0600
+@@ -0,0 +1,95 @@
++// CreaseFlow spike: ridge polylines (hard, embedded as edges) and cavity segments (soft, direction only).
++#pragma once
++#include <AutoRemesher/Vector3>
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <limits>
++#include <map>
++#include <queue>
++#include <set>
++#include <vector>
++namespace AutoRemesher {
++struct Guides {
++    using Seg = std::pair<Vector3, Vector3>;
++    std::vector<Seg> segments; // soft
++    std::vector<std::vector<Vector3>> ridges; // hard
++    std::vector<Seg> ridgeSegs;
++    std::set<std::pair<size_t, size_t>> hard; // embedded mesh edges
++    double radius = 0, scale = 1, sizeRadius = 1;
++    static Guides& get() { static Guides g; return g; }
++    static double near(const std::vector<Seg>& S, const Vector3& p, Vector3* dir, Vector3* at)
++    {
++        double best = std::numeric_limits<double>::max();
++        for (const auto& s : S) {
++            const Vector3 d = s.second - s.first;
++            const double t = std::max(0.0, std::min(1.0, Vector3::dotProduct(p - s.first, d) / std::max(1e-20, d.lengthSquared())));
++            const Vector3 q = s.first + d * t;
++            const double l = (p - q).length();
++            if (l < best) { best = l; if (dir) *dir = d; if (at) *at = q; }
++        }
++        return best;
++    }
++    double nearest(const Vector3& p, Vector3* dir) const { return near(segments, p, dir, nullptr); }
++    bool isHard(size_t a, size_t b) const { return !hard.empty() && hard.count({ std::min(a, b), std::max(a, b) }); }
++
++    // Walk each ridge along mesh edges, move the walked vertices onto it and remember the edges.
++    void embed(std::vector<Vector3>& v, const std::vector<std::vector<size_t>>& tris)
++    {
++        hard.clear();
++        if (ridges.empty()) return;
++        std::vector<std::set<size_t>> nb(v.size());
++        double sum = 0; size_t n = 0;
++        for (const auto& t : tris) for (size_t i = 0; i < 3; ++i) {
++            const size_t a = t[i], b = t[(i + 1) % 3]; nb[a].insert(b); nb[b].insert(a); sum += (v[a] - v[b]).length(); ++n; }
++        const double h = sum / n;
++        std::map<size_t, Vector3> pinned; size_t lost = 0;
++        const std::vector<Vector3> v0 = v;
++        auto closest = [&](const Vector3& p) { size_t b = 0; double d = 1e300; for (size_t i = 0; i < v0.size(); ++i) { const double l = (v0[i] - p).lengthSquared(); if (l < d) d = l, b = i; } return b; };
++        for (const auto& r : ridges) {
++            std::vector<Seg> S; double len = 0;
++            for (size_t i = 0; i + 1 < r.size(); ++i) { S.push_back({ r[i], r[i + 1] }); len += (r[i + 1] - r[i]).length(); }
++            // way points every ~4 edges, so the walk can't take a short cut
++            std::vector<size_t> way { closest(r.front()) }; double acc = 0;
++            for (size_t i = 0; i + 1 < r.size(); ++i) { acc += (r[i + 1] - r[i]).length(); if (acc > 4 * h && i + 2 < r.size()) { way.push_back(closest(r[i + 1])); acc = 0; } }
++            way.push_back(closest(r.back()));
++            std::vector<size_t> path { way.front() };
++            for (size_t k = 0; k + 1 < way.size(); ++k) {
++                const size_t from = path.back(), to = way[k + 1];
++                if (from == to) continue;
++                std::map<size_t, double> cost { { from, 0.0 } }; std::map<size_t, size_t> prev;
++                std::priority_queue<std::pair<double, size_t>> q; q.push({ 0, from });
++                bool ok = false;
++                while (!q.empty()) {
++                    const auto top = q.top(); q.pop();
++                    if (top.second == to) { ok = true; break; }
++                    if (-top.first > cost[top.second] + 1e-12) continue;
++                    for (size_t w : nb[top.second]) {
++                        const double off = near(S, v0[w], nullptr, nullptr) / h;
++                        if (off > 1.2 && w != to) continue;
++                        const double c = cost[top.second] + (v0[w] - v0[top.second]).length() * (1 + 6 * off * off);
++                        auto it = cost.find(w);
++                        if (it == cost.end() || c < it->second) { cost[w] = c; prev[w] = top.second; q.push({ -c, w }); }
++                    }
++                }
++                if (!ok) { ++lost; path.push_back(to); continue; }
++                std::vector<size_t> part; for (size_t x = to; x != from; x = prev[x]) part.push_back(x);
++                path.insert(path.end(), part.rbegin(), part.rend());
++            }
++            for (size_t i = 0; i < path.size(); ++i) {
++                if (!pinned.count(path[i])) { Vector3 at; near(S, v0[path[i]], nullptr, &at); pinned[path[i]] = at; }
++                if (i && nb[path[i]].count(path[i - 1])) hard.insert({ std::min(path[i], path[i - 1]), std::max(path[i], path[i - 1]) });
++            }
++        }
++        for (const auto& p : pinned) v[p.first] = p.second;
++        // let the neighbours follow so no triangle is squashed; tangential only
++        std::vector<Vector3> nrm(v.size());
++        for (const auto& t : tris) { const Vector3 c = Vector3::crossProduct(v0[t[1]] - v0[t[0]], v0[t[2]] - v0[t[0]]); for (size_t i : t) nrm[i] += c; }
++        for (auto& x : nrm) x.normalize();
++        std::set<size_t> ring; for (const auto& p : pinned) for (size_t a : nb[p.first]) { ring.insert(a); for (size_t b : nb[a]) ring.insert(b); }
++        for (int it = 0; it < 6; ++it) { auto w = v; for (size_t i : ring) if (!pinned.count(i)) { Vector3 c; for (size_t j : nb[i]) c += v[j]; c = c / (double)nb[i].size() - v[i]; w[i] = v[i] + (c - nrm[i] * Vector3::dotProduct(c, nrm[i])) * 0.5; } v = w; }
++        size_t flip = 0; for (const auto& t : tris) if (Vector3::dotProduct(Vector3::crossProduct(v[t[1]] - v[t[0]], v[t[2]] - v[t[0]]), nrm[t[0]] + nrm[t[1]] + nrm[t[2]]) <= 0) ++flip;
++        std::fprintf(stderr, "EMBED ridges %zu hard edges %zu pinned %zu lost %zu flippedTris %zu h %g\n", ridges.size(), hard.size(), pinned.size(), lost, flip, h);
++    }
++};
++}
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/parameterizer.cpp eng/src/AutoRemesher/parameterizer.cpp
+--- ref/autoremesher/src/AutoRemesher/parameterizer.cpp	2026-12-23 08:28:32.396450100 -0600
++++ eng/src/AutoRemesher/parameterizer.cpp	2026-12-23 08:44:12.301505800 -0600
+@@ -25,6 +25,7 @@
+ #include <AutoRemesher/QuadParameterizer>
+ #include <AutoRemesher/SingularitySimplifier>
+ #include <AutoRemesher/SurfaceMesh>
++#include "guides.h"
+ #include <algorithm>
+ #include <cmath>
+ #include <iostream>
+@@ -353,6 +354,14 @@
+     std::vector<double> faceScalingField = computeFaceScalingField(*m_vertices,
+         *m_triangles, vertexNormals, faceAroundVertexMap);
+ 
++    if (!Guides::get().segments.empty() && Guides::get().scale < 1.0)
++        for (size_t i = 0; i < m_triangles->size(); ++i) {
++            const auto& t = (*m_triangles)[i];
++            const Vector3 c = ((*m_vertices)[t[0]] + (*m_vertices)[t[1]] + (*m_vertices)[t[2]]) / 3.0;
++            const double d = Guides::get().nearest(c, nullptr) / Guides::get().sizeRadius;
++            if (d < 1.0)
++                faceScalingField[i] = std::min(faceScalingField[i], Guides::get().scale + (1.0 - Guides::get().scale) * d);
++        }
+     report(0.02f, "Building surface topology");
+     // The parameterization pipeline uses the triangle/corner mesh;
+     // no attribute-backed interchange mesh is constructed.
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/quadextractor.cpp eng/src/AutoRemesher/quadextractor.cpp
+--- ref/autoremesher/src/AutoRemesher/quadextractor.cpp	2026-12-23 08:28:32.401275600 -0600
++++ eng/src/AutoRemesher/quadextractor.cpp	2026-12-23 09:36:35.261486200 -0600
+@@ -21,6 +21,7 @@
+ #include <AutoRemesher/MeshSeparator>
+ #include <AutoRemesher/PositionKey>
+ #include <AutoRemesher/QuadExtractor>
++#include "guides.h"
+ #include <algorithm>
+ #include <axisalignedboundingbox.h>
+ #include <axisalignedboundingboxtree.h>
+@@ -1639,6 +1640,9 @@
+     // projection only reads the bounding box tree, so each vertex is independent
+     // and the parallel result is the same as the serial one.
+     const double smoothFactor = 0.5;
++    std::vector<char> onRidge(m_remeshedVertices.size(), 0);
++    for (size_t i = 0; i < onRidge.size(); ++i)
++        onRidge[i] = Guides::near(Guides::get().ridgeSegs, m_remeshedVertices[i], nullptr, nullptr) < 0.04 * averageEdgeLength;
+     for (size_t iteration = 0; iteration < iterations; ++iteration) {
+         std::vector<Vector3> smoothedVertices(m_remeshedVertices);
+         tbb::parallel_for(tbb::blocked_range<size_t>(0, m_remeshedVertices.size()),
+@@ -1647,9 +1651,11 @@
+                     if (locked[i] || neighbors[i].empty())
+                         continue;
+                     Vector3 center;
++                    size_t used = 0;
+                     for (const auto& neighbor : neighbors[i])
+-                        center += m_remeshedVertices[neighbor];
+-                    center /= (double)neighbors[i].size();
++                        if (!onRidge[i] || onRidge[neighbor]) { center += m_remeshedVertices[neighbor]; ++used; }
++                    if (used < (onRidge[i] ? 2 : 1)) continue; // ridge ends stay put
++                    center /= (double)used;
+                     smoothedVertices[i] = m_remeshedVertices[i] + smoothFactor * (center - m_remeshedVertices[i]);
+                 }
+             });
+@@ -1659,7 +1665,10 @@
+                     if (locked[i] || neighbors[i].empty())
+                         continue;
+                     Vector3 projected;
+-                    if (projectToTargetMesh(smoothedVertices[i], &projected))
++                    if (onRidge[i]) {
++                        Guides::near(Guides::get().ridgeSegs, smoothedVertices[i], nullptr, &projected);
++                        smoothedVertices[i] = projected;
++                    } else if (projectToTargetMesh(smoothedVertices[i], &projected))
+                         smoothedVertices[i] = projected;
+                 }
+             });
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/quadparameterizer.cpp eng/src/AutoRemesher/quadparameterizer.cpp
+--- ref/autoremesher/src/AutoRemesher/quadparameterizer.cpp	2026-12-23 08:28:32.402547200 -0600
++++ eng/src/AutoRemesher/quadparameterizer.cpp	2026-12-23 09:36:35.258490800 -0600
+@@ -22,6 +22,7 @@
+ #include <AutoRemesher/ConstrainedLeastSquares>
+ #include <AutoRemesher/MixedIntegerLeastSquares>
+ #include <AutoRemesher/QuadParameterizer>
++#include "guides.h"
+ #include <AutoRemesher/SurfaceMesh>
+ 
+ #include <algorithm>
+@@ -80,7 +81,7 @@
+     int edgeConstraint(const SurfaceMesh& mesh, size_t c, const std::vector<Vector3>& field,
+         const std::vector<Vector3>& normals, double hardEdgeDegrees)
+     {
+-        if (mesh.oppositeCorner(c) != SurfaceMesh::npos && std::fabs(mesh.normalAngle(c)) * 180.0 / M_PI < hardEdgeDegrees)
++        if (mesh.oppositeCorner(c) != SurfaceMesh::npos && std::fabs(mesh.normalAngle(c)) * 180.0 / M_PI < hardEdgeDegrees && !Guides::get().isHard(mesh.cornerVertex(c), mesh.cornerVertex(mesh.nextCorner(c))))
+             return ConstraintNone;
+         const size_t f = mesh.cornerFace(c);
+         const Vector3 edge = unit(mesh.edgeVector(c), Vector3(1, 0, 0));
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/AutoRemesher/singularitysimplifier.cpp eng/src/AutoRemesher/singularitysimplifier.cpp
+--- ref/autoremesher/src/AutoRemesher/singularitysimplifier.cpp	2026-12-23 08:28:32.403885200 -0600
++++ eng/src/AutoRemesher/singularitysimplifier.cpp	2026-12-23 09:36:35.258490800 -0600
+@@ -20,6 +20,7 @@
+  *  SOFTWARE.
+  */
+ #include <AutoRemesher/SingularitySimplifier>
++#include "guides.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -161,7 +162,7 @@
+         const size_t f = m_mesh.cornerFace(c), g = m_mesh.cornerFace(other);
+         const Vector3 edge = m_mesh.edgeVector(c);
+         m_connection[c] = std::atan2(Vector3::dotProduct(edge, m_frameV[g]), Vector3::dotProduct(edge, m_frameU[g])) - std::atan2(Vector3::dotProduct(edge, m_frameV[f]), Vector3::dotProduct(edge, m_frameU[f]));
+-        m_sharpCorner[c] = m_mesh.normalAngle(c) >= m_sharpEdgeDegrees * M_PI / 180.0;
++        m_sharpCorner[c] = m_mesh.normalAngle(c) >= m_sharpEdgeDegrees * M_PI / 180.0 || Guides::get().isHard(m_mesh.cornerVertex(c), m_mesh.cornerVertex(m_mesh.nextCorner(c)));
+     }
+     std::vector<size_t> every(faces);
+     for (size_t f = 0; f < faces; ++f)
+diff -ruN -x b -x '*.log' -x .git -x feat.py -x snap.py ref/autoremesher/src/cf_main.cpp eng/src/cf_main.cpp
+--- ref/autoremesher/src/cf_main.cpp	1969-12-31 18:00:00.000000000 -0600
++++ eng/src/cf_main.cpp	2026-12-23 09:36:35.262491500 -0600
+@@ -0,0 +1,39 @@
++#include <AutoRemesher/AutoRemesher>
++#include "AutoRemesher/guides.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++#include <iostream>
++using namespace AutoRemesher;
++// in.obj out.obj targetTriangles [guides.txt radius scale sizeRadius]
++int main(int c, char** a)
++{
++    std::vector<Vector3> v; std::vector<std::vector<size_t>> f;
++    std::ifstream in(a[1]); std::string l;
++    while (std::getline(in, l)) {
++        std::istringstream s(l); std::string k; s >> k;
++        if (k == "v") { double x, y, z; s >> x >> y >> z; v.push_back(Vector3(x, y, z)); }
++        else if (k == "f") { size_t i, j, m; s >> i >> j >> m; f.push_back({ i - 1, j - 1, m - 1 }); }
++    }
++    if (c > 7) {
++        auto& g = Guides::get(); std::ifstream gi(a[4]); double p[6];
++        while (gi >> p[0] >> p[1] >> p[2] >> p[3] >> p[4] >> p[5]) g.segments.push_back({ Vector3(p[0], p[1], p[2]), Vector3(p[3], p[4], p[5]) });
++        g.radius = atof(a[5]); g.scale = atof(a[6]); g.sizeRadius = atof(a[7]);
++    }
++    if (c > 8) { // ridges: one polyline per line, x y z x y z ...
++        auto& g = Guides::get(); std::ifstream ri(a[8]);
++        while (std::getline(ri, l)) { std::istringstream s(l); std::vector<Vector3> P; double x, y, z; while (s >> x >> y >> z) P.push_back(Vector3(x, y, z));
++            if (P.size() > 1) { g.ridges.push_back(P); for (size_t i = 0; i + 1 < P.size(); ++i) g.ridgeSegs.push_back({ P[i], P[i + 1] }); } }
++    }
++    ::AutoRemesher::AutoRemesher r(v, f);
++    if (getenv("CF_SHARP")) r.setSharpEdgeDegrees(atof(getenv("CF_SHARP")));
++    r.setScaling(1.0); r.setTargetTriangleCount(atoi(a[3]));
++    if (!r.remesh()) return 2;
++    FILE* o = fopen(a[2], "wb");
++    for (auto& p : r.remeshedVertices()) fprintf(o, "v %.8g %.8g %.8g\n", p.x(), p.y(), p.z());
++    size_t q = 0;
++    for (auto& p : r.remeshedQuads()) { fprintf(o, "f"); for (auto i : p) fprintf(o, " %zu", i + 1); fprintf(o, "\n"); q += p.size() == 4; }
++    fclose(o); printf("FACES %zu QUADS %zu\n", r.remeshedQuads().size(), q);
++}
