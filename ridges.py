@@ -82,9 +82,9 @@ def _steady_normals(bm, tree, normals):
     result = np.zeros((len(bm.verts), 3))
     for v in bm.verts:
         near = normals[[hit[1] for hit in tree.find_n(v.co, 24)]]
-        reference = near[np.argmax((near @ near.T).clip(0).sum(1))]
-        mean = near[near @ reference > -0.5].sum(0)  # keeps both sides of a sharp edge, not the back of a thin wall
-        result[v.index] = mean / np.linalg.norm(mean)
+        facing = near @ np.array(v.normal) > 0  # both sides of an edge, however sharp, but not the back of a thin wall
+        mean = near[facing].sum(0) if facing.any() else np.array(v.normal)
+        result[v.index] = mean / max(np.linalg.norm(mean), 1e-30)
     return result
 
 
@@ -358,7 +358,7 @@ def _add_apart(lines, extra, quad):
     for line in extra:
         closest, distance = on_segments(line, taken)
         beyond = (np.abs(closest[:, None] - tips) < 1e-9).all(2).any(1)
-        near = distance <= 0.75 * quad
+        near = distance <= quad
         keep = ~near | beyond
         if np.allclose(line[0], line[-1]) and not keep.all():  # open the ring where it is cut
             start = int(np.argmin(keep))

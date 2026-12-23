@@ -7,7 +7,7 @@ import sys
 
 import bmesh
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from mathutils.geometry import intersect_point_line
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
@@ -107,6 +107,24 @@ def test_rough_rim():
     share = (ridges.on_segments(rim, segments)[1] < 0.4 * quad).mean()
     print("rough rim: lines", len(found), "share of the rim with a line %.2f" % share)
     assert share > 0.95, "the line of a chipped corner must not have gaps"
+
+
+def test_wedge():
+    """The thinner the wedge, the clearer its edge has to be on the map."""
+    quad = 0.08
+    for degrees in (90, 45, 25):
+        bm = bmesh.new()
+        height = math.tan(math.radians(degrees / 2))
+        bmesh.ops.create_cone(bm, segments=96, radius1=1, radius2=0, depth=height)
+        bmesh.ops.create_cone(bm, segments=96, radius1=0, radius2=1, depth=height, matrix=Matrix.Translation((0, 0, -height)))
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-5)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if len(f.verts) > 4], context="FACES_ONLY")
+        bmesh.ops.triangulate(bm, faces=bm.faces[:])
+        even = ridges._even_copy(bm, 0.6 * quad)
+        ridge, _ = ridges.measure(even, quad)
+        rim = [ridge[v.index] for v in even.verts if v.co.xy.length > 0.9999]
+        print("wedge of", degrees, "degrees: map on the edge %.2f" % np.percentile(rim, 10))
+        assert np.percentile(rim, 10) > 2 * ridges.RIDGE, "a line must be drawn there without doubt"
 
 
 if __name__ == "__main__":
