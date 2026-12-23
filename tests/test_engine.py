@@ -9,7 +9,8 @@ from collections import Counter
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 import engine  # noqa: E402
@@ -144,6 +145,45 @@ def test_many_pieces():
     _, faces = polygons(result)
     assert result.name.startswith("model_CreaseFlow") and pieces(faces) == 6, pieces(faces)
     assert set(edge_uses(faces).values()) == {2}
+
+
+def test_small_piece_keeps_its_shape():
+    screw = shapes.stepped_cylinder()
+    corners = [(v.co * 0.02 + Vector((2, 0, 0))) for v in screw.verts]
+    small = (screw, Matrix.Translation((2, 0, 0)) @ Matrix.Scale(0.02, 4))
+    verts, faces = polygons(engine.remesh(to_object(shapes.merged((shapes.beveled_cube(), None), small)), 1500))
+    tree = BVHTree.FromPolygons([tuple(v) for v in verts], faces)
+    far = max(tree.find_nearest(co)[3] for co in corners) / 0.04
+    print("farthest point of the screw", round(far, 3))
+    assert far < 0.06, "a screw must not lose its shape because it is small"
+
+
+def test_broken_piece_is_kept():
+    sliver = bmesh.new()
+    points = [sliver.verts.new((x, 0, 0)) for x in (0, 0.1, 0.25, 0.3, 0.5)]
+    for i in range(3):
+        sliver.faces.new(points[i:i + 3])
+    model = to_object(shapes.merged((shapes.beveled_cube(), None), (sliver, Matrix.Translation((3, 0, 0)))))
+    result = engine.remesh(model, 800)
+    assert result["creaseflow_kept_pieces"] == 1
+    assert max(v[0] for v in polygons(result)[0]) > 3.4, "what cannot be remeshed must stay as it was"
+
+
+def test_one_failed_attempt_is_not_the_end():
+    real, calls = engine.run, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("The engine did not finish")
+        return real(*args, **kwargs)
+
+    engine.run = flaky
+    try:
+        result = engine.remesh(to_object(shapes.beveled_cube()), 800)
+    finally:
+        engine.run = real
+    assert result["creaseflow_kept_pieces"] == 0
 
 
 def test_open_tube():

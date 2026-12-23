@@ -21,7 +21,7 @@ except ImportError:  # the tests load the files on their own
     import quality
     import ridges
 
-MIN_PIECE_FACES = 60  # below this a screw or a ring loses its shape
+MIN_PIECE_FACES = 300  # below this a screw or a ring loses its shape, so models with many small pieces go over the target
 TRIANGLES_PER_FACE = 2.35  # what the engine must be asked for, in triangles
 ATTEMPTS = (0.93, 1.0, 1.05, 1.1)  # the flow changes a lot with tiny changes of density, so try some and keep the best
 EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "windows-x64", "creaseflow_engine.exe")
@@ -228,8 +228,16 @@ def _remesh_piece(bm, target, timeout):
     verts = [v.co[:] for v in bm.verts]
     tris = [[v.index for v in f.verts] for f in bm.faces]
 
+    errors = []
+
     def attempt(triangles):
-        return run(verts, tris, triangles, ridge_lines, cavity_lines, timeout)
+        # Four run at once, and time grows with the size; a broken piece should not take long to give up on.
+        limit = timeout or 30 + (triangles + len(tris) / 10) / 100
+        try:
+            return run(verts, tris, triangles, ridge_lines, cavity_lines, limit)
+        except RuntimeError as err:
+            errors.append(err)
+            return None
 
     def score(result):
         out, faces = result
@@ -240,20 +248,24 @@ def _remesh_piece(bm, target, timeout):
 
     triangles = target * TRIANGLES_PER_FACE
     with ThreadPoolExecutor() as pool:
-        results = list(pool.map(attempt, [triangles * factor for factor in ATTEMPTS]))
+        results = [r for r in pool.map(attempt, [triangles * factor for factor in ATTEMPTS]) if r]
+        if not results:
+            raise errors[0]
         got = min((len(faces) for _, faces in results), key=lambda n: abs(n - target))
         if abs(got - target) > 0.1 * target:
-            results += pool.map(attempt, [triangles * target / got * factor for factor in ATTEMPTS])
+            triangles *= min(3.0, max(1 / 3, target / got))
+            results += [r for r in pool.map(attempt, [triangles * factor for factor in ATTEMPTS]) if r]
     finished = [finish(*result, bm, ridge_lines, quad) for result in results]
     finished += [finish(*result, bm, ridge_lines, quad, release=True)
                  for result, done in zip(results, finished) if quality.flipped(*done, bm)]
     return max(finished, key=score)
 
 
-def remesh(obj, target_faces, timeout=120):
+def remesh(obj, target_faces, timeout=None):
     """Quads with loops along the ridges of `obj`, as a new object "<name>_CreaseFlow". `obj` is not modified.
 
-    timeout: seconds allowed for each run of the engine; every connected piece needs one or two rounds.
+    A piece that cannot be remeshed stays as it was; the result has their number in "creaseflow_kept_pieces".
+    timeout: seconds allowed for each run of the engine; by default it depends on the size of the piece.
     """
     bm = bmesh.new()
     parts = []
@@ -267,7 +279,7 @@ def remesh(obj, target_faces, timeout=120):
             analysis.repair_manifold(bm)
         parts = _split(bm)
         areas = [sum(f.calc_area() for f in part.faces) for part in parts]
-        all_verts, all_faces = [], []
+        all_verts, all_faces, kept = [], [], 0
         for part, area in zip(parts, areas):
             corner = [[pick(v.co[i] for v in part.verts) for i in range(3)] for pick in (min, max)]
             center = (Vector(corner[0]) + Vector(corner[1])) / 2
@@ -275,7 +287,16 @@ def remesh(obj, target_faces, timeout=120):
             part.transform(Matrix.Scale(1 / extent, 4) @ Matrix.Translation(-center))
             part.normal_update()
             target = max(MIN_PIECE_FACES, round(target_faces * area / sum(areas)))
-            verts, faces = _remesh_piece(part, target, timeout)
+            try:
+                if area < 1e-4 * extent * extent:
+                    raise RuntimeError("The piece has no surface to remesh")
+                verts, faces = _remesh_piece(part, target, timeout)
+            except RuntimeError:
+                kept += 1
+                if kept == len(parts):
+                    raise
+                verts = np.array([v.co[:] for v in part.verts])
+                faces = [[v.index for v in f.verts] for f in part.faces]
             start = len(all_verts)
             all_verts += (verts * extent + np.array(center)).tolist()
             all_faces += [[i + start for i in f] for f in faces]
@@ -286,6 +307,7 @@ def remesh(obj, target_faces, timeout=120):
     mesh = bpy.data.meshes.new(obj.name + "_CreaseFlow")
     mesh.from_pydata(all_verts, [], all_faces)
     result = bpy.data.objects.new(mesh.name, mesh)
+    result["creaseflow_kept_pieces"] = kept
     result.matrix_world = obj.matrix_world
     obj.users_collection[0].objects.link(result)
     return result
