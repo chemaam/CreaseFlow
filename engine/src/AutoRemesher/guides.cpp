@@ -65,7 +65,8 @@ static Polyline wayPoints(const Polyline& line, double spacing)
     return result;
 }
 
-void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::vector<size_t>>& triangles)
+void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::vector<size_t>>& triangles,
+    double sharpDegrees)
 {
     m_ridgeEdges.clear();
     m_ridgeSegments.clear();
@@ -74,6 +75,10 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
     const std::vector<Vector3> original = *vertices;
     std::vector<std::set<size_t>> neighbors(original.size());
     std::vector<Vector3> normals(original.size());
+    std::map<std::pair<size_t, size_t>, Vector3> firstNormal;
+    std::set<size_t> sharpVertices;
+    std::set<std::pair<size_t, size_t>> sharpEdges;
+    const double sharpCosine = std::cos(sharpDegrees * std::acos(-1.0) / 180.0);
     double edgeLength = 0.0;
     for (const auto& t : triangles) {
         const Vector3 normal = Vector3::crossProduct(original[t[1]] - original[t[0]], original[t[2]] - original[t[0]]);
@@ -83,6 +88,12 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
             neighbors[b].insert(a);
             normals[a] += normal;
             edgeLength += (original[a] - original[b]).length();
+            const std::pair<size_t, size_t> edge { std::min(a, b), std::max(a, b) };
+            const auto seen = firstNormal.insert({ edge, normal.normalized() });
+            if (!seen.second && Vector3::dotProduct(seen.first->second, normal.normalized()) <= sharpCosine) {
+                sharpEdges.insert(edge);
+                sharpVertices.insert({ a, b });
+            }
         }
     }
     edgeLength /= 3.0 * triangles.size();
@@ -90,6 +101,12 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
         normal.normalize();
 
     const auto closestVertex = [&](const Vector3& point) {
+        size_t sharp = original.size();
+        for (const size_t i : sharpVertices)
+            if (sharp == original.size() || (original[i] - point).lengthSquared() < (original[sharp] - point).lengthSquared())
+                sharp = i;
+        if (sharp != original.size() && (original[sharp] - point).length() < 1.2 * edgeLength)
+            return sharp;
         size_t best = 0;
         for (size_t i = 1; i < original.size(); ++i)
             if ((original[i] - point).lengthSquared() < (original[best] - point).lengthSquared())
@@ -111,7 +128,6 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
             continue;
         std::vector<Segment> segments;
         appendSegments(ridge, &segments);
-        m_ridgeSegments.insert(m_ridgeSegments.end(), segments.begin(), segments.end());
 
         for (size_t k = 0; k + 1 < stops.size(); ++k) {
             const size_t from = stops[k], to = stops[k + 1];
@@ -131,7 +147,9 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
                     const double off = distanceToSegments(segments, original[next]) / edgeLength;
                     if (off > 1.2 && next != to)
                         continue;
-                    const double total = top.first + (original[next] - original[top.second]).length() * (1.0 + 6.0 * off * off);
+                    const bool sharp = sharpEdges.count({ std::min(next, top.second), std::max(next, top.second) }) != 0;
+                    const double total = top.first
+                        + (original[next] - original[top.second]).length() * (1.0 + 6.0 * off * off) * (sharp ? 0.2 : 1.0);
                     const auto known = cost.find(next);
                     if (known == cost.end() || total < known->second) {
                         cost[next] = total;
@@ -143,7 +161,7 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
             if (queue.empty())
                 continue; // no way along the line here: this stretch stays unconstrained
             for (size_t at = to;; at = previous[at]) {
-                if (!pinned.count(at)) {
+                if (!pinned.count(at) && !sharpVertices.count(at)) {
                     Vector3 on;
                     distanceToSegments(segments, original[at], nullptr, &on);
                     pinned[at] = on;
@@ -167,7 +185,7 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
     for (int iteration = 0; iteration < 6; ++iteration) {
         const std::vector<Vector3> before = *vertices;
         for (const size_t i : around) {
-            if (pinned.count(i))
+            if (pinned.count(i) || sharpVertices.count(i))
                 continue;
             Vector3 move;
             for (const size_t j : neighbors[i])
@@ -176,6 +194,8 @@ void Guides::embedRidges(std::vector<Vector3>* vertices, const std::vector<std::
             (*vertices)[i] = before[i] + (move - normals[i] * Vector3::dotProduct(move, normals[i])) * 0.5;
         }
     }
+    for (const auto& edge : m_ridgeEdges)
+        m_ridgeSegments.push_back({ (*vertices)[edge.first], (*vertices)[edge.second] });
 }
 
 }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Measures of a remeshed result, shared by the tests."""
+"""Measures of a remeshed result: the engine picks its best attempt with them and the tests check them."""
 
 import math
 
@@ -57,3 +57,13 @@ def flipped(verts, faces, source_bm):
         normal = _normal(verts, face)
         count += all(normal.dot(hit[1]) <= 0 for hit in tree.find_nearest_range(center, nearest + size * 0.1))
     return count
+
+
+def square_error(verts, faces):
+    """95th percentile of how far the face corners are from 90 degrees."""
+    errors = []
+    for f in faces:
+        for a, b, c in zip(f[-1:] + f[:-1], f, f[1:] + f[:1]):
+            u, v = Vector(verts[a] - verts[b]), Vector(verts[c] - verts[b])
+            errors.append(abs(math.degrees(u.angle(v, 0.0)) - 90))
+    return np.percentile(errors, 95)

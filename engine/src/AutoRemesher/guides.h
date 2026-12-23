@@ -26,7 +26,9 @@ public:
     Guides(std::vector<Polyline> ridges, const std::vector<Polyline>& cavities);
 
     // Trace the ridges that lie on this piece along its mesh edges, moving those vertices onto the line.
-    void embedRidges(std::vector<Vector3>* vertices, const std::vector<std::vector<size_t>>& triangles);
+    // A line that runs beside edges sharper than `sharpDegrees` uses those edges, which stay where they are.
+    void embedRidges(std::vector<Vector3>* vertices, const std::vector<std::vector<size_t>>& triangles,
+        double sharpDegrees);
 
     bool isRidgeEdge(size_t a, size_t b) const
     {

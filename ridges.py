@@ -18,11 +18,26 @@ except ImportError:  # the tests load the files on their own
     import analysis
 
 SMALL, LARGE = 1.65, 3.3  # radii that are measured, in quads
-SAMPLES_PER_QUAD = 14
+SAMPLES_PER_QUAD = 9
 SHORTEST_RIDGE, SHORTEST_CAVITY = 2.5, 4.0  # shorter lines are noise, in quads; side branches need twice that
+SHARP = math.radians(60)  # edges at least this sharp are ridges whatever the map says
 RIDGE, CAVITY = 0.22, 0.25  # map value from which a vertex belongs to a line
 # Bend (curvature x radius) a ridge must have above the rest of the piece; keeps lines off evenly round shapes.
 MIN_BEND = 0.35
+
+
+def on_segments(points, segments):
+    """(closest point on the segments, distance) for each point. segments: (n, 2, 3) array."""
+    closest, distance = np.array(points, float), np.full(len(points), np.inf)
+    along = segments[:, 1] - segments[:, 0]
+    length2 = np.maximum((along ** 2).sum(1), 1e-300)
+    for i, p in enumerate(closest.copy()):
+        t = (((p - segments[:, 0]) * along).sum(1) / length2).clip(0, 1)
+        on = segments[:, 0] + along * t[:, None]
+        d2 = ((on - p) ** 2).sum(1)
+        k = d2.argmin()
+        closest[i], distance[i] = on[k], math.sqrt(d2[k])
+    return closest, distance
 
 
 def _even_copy(bm, longest):
@@ -107,7 +122,7 @@ def _bend(bm, points, normals, vertex_normals, radius, bins):
     return np.array(analysis.smooth(bm, out, 2)), np.array(analysis.smooth(bm, inward, 2))
 
 
-def _occlusion(bm, vertex_normals, quad, rays=64):
+def _occlusion(bm, vertex_normals, quad, rays=32):
     tree = BVHTree.FromBMesh(bm)
     dirs = analysis._hemisphere_dirs(rays)
     ao = []
@@ -134,7 +149,7 @@ def measure(bm, quad):
     vertex_normals = _steady_normals(bm, _tree(points), normals)
     areas = np.array([sum(f.calc_area() for f in v.link_faces) for v in bm.verts])
     ridge, cavity = _bend(bm, points, normals, vertex_normals, SMALL * quad, 6)
-    _, wide = _bend(bm, points[::3], normals[::3], vertex_normals, LARGE * quad, 8)
+    _, wide = _bend(bm, points[::4], normals[::4], vertex_normals, LARGE * quad, 8)
     ao = _occlusion(bm, vertex_normals, quad)
     return (_levels(ridge, areas, 0.70, 0.95, MIN_BEND),
             np.maximum.reduce([_levels(cavity, areas, 0.86, 0.975, MIN_BEND),
@@ -291,12 +306,54 @@ def lines(bm, values, threshold, min_length):
     return result
 
 
+def _length(line):
+    return np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
+
+
+def _sharp_lines(bm, side, shortest):
+    """The sharp edges joined into lines. side: 1 for the ones that stick out, -1 for the ones that go in."""
+    graph, co = {}, {}
+    for e in bm.edges:
+        if len(e.link_faces) == 2 and e.calc_face_angle_signed(0.0) * side >= SHARP:
+            a, b = (v.index for v in e.verts)
+            graph.setdefault(a, set()).add(b)
+            graph.setdefault(b, set()).add(a)
+            co[a], co[b] = e.verts[0].co, e.verts[1].co
+    found = [np.array([co[i][:] for i in path]) for path in _walk(graph, co)]
+    return [line for line in found if _length(line) >= shortest]
+
+
+def _add_apart(lines, extra, quad):
+    """`lines` plus the parts of the `extra` ones that do not run beside them: two loops need a quad in between."""
+    if not lines:
+        return extra
+    taken = np.concatenate([np.stack([line[:-1], line[1:]], 1) for line in lines])
+    result = list(lines)
+    for line in extra:
+        keep = on_segments(line, taken)[1] > 0.75 * quad
+        if keep.all():
+            result.append(line)
+            continue
+        if np.allclose(line[0], line[-1]):  # open the ring where it is cut
+            start = int(np.argmin(keep))
+            line, keep = np.roll(line[:-1], -start, 0), np.roll(keep[:-1], -start)
+        cuts = np.nonzero(np.diff(keep.astype(int)))[0] + 1
+        result += [part for part, kept in zip(np.split(line, cuts), np.split(keep, cuts))
+                   if kept[0] and len(part) > 1 and _length(part) >= SHORTEST_RIDGE * quad]
+    return result
+
+
 def find(bm, quad):
     """(ridge lines, cavity lines) of a model whose final faces will measure `quad`. Does not change `bm`."""
+    bm.verts.index_update()
     even = _even_copy(bm, 0.6 * quad)
     try:
         ridge, cavity = measure(even, quad)
-        return (lines(even, ridge, RIDGE, SHORTEST_RIDGE * quad),
+        # By importance: corners that stick out, the ridges of the map, and corners that go in where there is room.
+        found = _sharp_lines(bm, 1, SHORTEST_RIDGE * quad)
+        found = _add_apart(found, lines(even, ridge, RIDGE, SHORTEST_RIDGE * quad), quad)
+        found = _add_apart(found, _sharp_lines(bm, -1, SHORTEST_RIDGE * quad), quad)
+        return (found,
                 lines(even, np.where(ridge > 0.3, 0, cavity), CAVITY, SHORTEST_CAVITY * quad))
     finally:
         even.free()

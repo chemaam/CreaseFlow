@@ -692,7 +692,7 @@ bool AutoRemesher::remesh()
                     auto t1 = std::chrono::high_resolution_clock::now();
                     *m_resampleTime += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
 
-                    ctx.guides.embedRidges(&ctx.vertices, ctx.triangles);
+                    ctx.guides.embedRidges(&ctx.vertices, ctx.triangles, ctx.sharpEdgeDegrees);
                     (*m_islandVertices)[i] = ctx.vertices;
                     (*m_islandTriangles)[i] = ctx.triangles;
 
@@ -817,7 +817,8 @@ bool AutoRemesher::remesh()
                     thread.parameterizer->setScaling(thread.island->scaling);
                 thread.parameterizer->setGradientAdaptivity(thread.island->adaptivity);
                 thread.parameterizer->setAnisotropy(thread.island->anisotropy);
-                thread.parameterizer->setSharpEdgeDegrees(thread.island->sharpEdgeDegrees);
+                // Only the given ridges are binding; other sharp edges may be too close to one to have a loop of their own.
+                thread.parameterizer->setSharpEdgeDegrees(181.0);
                 bool parameterizeSucceeded = true;
                 try {
                     parameterizeSucceeded = thread.parameterizer->parameterize();

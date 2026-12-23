@@ -451,6 +451,14 @@ void IsotropicRemesher::collapseShortEdges(double minEdgeLengthSquared, double m
 
 void IsotropicRemesher::flipEdges()
 {
+    const auto isSharp = [this](const IsotropicHalfedgeMesh::Halfedge *halfedge) {
+        const auto *opposite = halfedge->oppositeHalfedge;
+        const Vector3 &a = halfedge->startVertex->position;
+        const Vector3 &b = halfedge->nextHalfedge->startVertex->position;
+        return m_sharpEdgeThresholdRadians > 0 && halfedge->startVertex->featured && opposite->startVertex->featured &&
+            Vector3::angle(Vector3::normal(a, b, halfedge->previousHalfedge->startVertex->position),
+                Vector3::normal(b, a, opposite->previousHalfedge->startVertex->position)) >= m_sharpEdgeThresholdRadians;
+    };
     for (IsotropicHalfedgeMesh::Face *face = m_halfedgeMesh->moveToNextFace(nullptr); 
             nullptr != face; 
             ) {
@@ -460,11 +468,9 @@ void IsotropicRemesher::flipEdges()
         do {
             const auto &nextHalfedge = halfedge->nextHalfedge;
             if (nullptr != halfedge->oppositeHalfedge) {
-                //if (!halfedge->startVertex->featured && !nextHalfedge->startVertex->featured) {
-                    if (m_halfedgeMesh->flipEdge(halfedge)) {
-                        break;
-                    }
-                //}
+                // CreaseFlow: flipping a sharp edge would cut the corner off.
+                if (!isSharp(halfedge) && m_halfedgeMesh->flipEdge(halfedge))
+                    break;
             }
             halfedge = nextHalfedge;
         } while (halfedge != startHalfedge);
@@ -480,8 +486,9 @@ void IsotropicRemesher::shiftVertices()
     for (IsotropicHalfedgeMesh::Vertex *vertex = m_halfedgeMesh->moveToNextVertex(nullptr); 
             nullptr != vertex;
             vertex = m_halfedgeMesh->moveToNextVertex(vertex)) {
-        //if (vertex->featured)
-        //    continue;
+        // CreaseFlow: projectVertices() does not bring these back, so moving them would round the sharp edges off.
+        if (vertex->featured)
+            continue;
         m_halfedgeMesh->relaxVertex(vertex);
     }
 }

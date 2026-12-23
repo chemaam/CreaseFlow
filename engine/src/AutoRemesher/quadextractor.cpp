@@ -1296,7 +1296,30 @@ void QuadExtractor::fixHoles()
 {
     std::vector<std::vector<size_t>> loops;
     searchBoundaries(m_halfEdges, &loops);
+
+    // The open borders of the model: holes along them are meant to be there.
+    std::set<std::pair<size_t, size_t>> sides;
+    for (const auto& triangle : *m_triangles)
+        for (size_t i = 0; i < 3; ++i)
+            sides.insert({ triangle[i], triangle[(i + 1) % 3] });
+    std::vector<Segment> openBorder;
+    double borderLength = 0.0;
+    for (const auto& side : sides) {
+        if (sides.count({ side.second, side.first }))
+            continue;
+        openBorder.push_back({ (*m_vertices)[side.first], (*m_vertices)[side.second] });
+        borderLength += (openBorder.back().second - openBorder.back().first).length();
+    }
+
     for (auto& loop : loops) {
+        if (!openBorder.empty()) {
+            const double close = borderLength / openBorder.size();
+            const size_t onBorder = std::count_if(loop.begin(), loop.end(), [&](size_t v) {
+                return distanceToSegments(openBorder, m_remeshedVertices[v]) < close;
+            });
+            if (2 * onBorder > loop.size())
+                continue;
+        }
         if (loop.size() > 65) {
             std::cerr << "Ignore long hole at length:" << loop.size() << std::endl;
             continue;

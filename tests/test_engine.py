@@ -7,7 +7,9 @@ import sys
 from collections import Counter
 
 import bmesh
+import bpy
 import numpy as np
+from mathutils import Matrix
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 import engine  # noqa: E402
@@ -107,6 +109,118 @@ def test_cavity_direction():
         deviation.append(quality.line_deviation(out, faces, [ring], 0.8 * quad_size(bm, len(faces))).mean())
     print("ring deviation without and with the line:", np.round(deviation, 1))
     assert deviation[1] < 8 and deviation[1] < deviation[0] * 0.5  # a full closed loop measured 7 in the prototype
+
+
+def to_object(bm, name="model"):
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def polygons(obj):
+    return np.array([v.co[:] for v in obj.data.vertices]), [list(p.vertices) for p in obj.data.polygons]
+
+
+def pieces(faces):
+    parent = {i: i for f in faces for i in f}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for f in faces:
+        for i in f[1:]:
+            parent[root(i)] = root(f[0])
+    return len({root(i) for i in parent})
+
+
+def test_many_pieces():
+    small = [(shapes.beveled_cube(size=0.04, width=0.002), Matrix.Translation((2 + i, 0, 0))) for i in range(5)]
+    obj = to_object(shapes.merged((shapes.beveled_cube(), None), *small))
+    result = engine.remesh(obj, 1500)
+    _, faces = polygons(result)
+    assert result.name.startswith("model_CreaseFlow") and pieces(faces) == 6, pieces(faces)
+    assert set(edge_uses(faces).values()) == {2}
+
+
+def test_open_tube():
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, segments=48, radius1=0.5, radius2=0.5, depth=3, cap_ends=False)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    verts, faces = polygons(engine.remesh(to_object(bm), 800))
+    rim = {i for edge, uses in edge_uses(faces).items() if uses == 1 for i in edge}
+    assert rim and max(abs(abs(verts[i][2]) - 1.5) for i in rim) < 0.02, "open ends must stay open, and in place"
+    assert {round(verts[i][2]) for i in rim} == {-2, 2}
+
+
+def test_far_and_small():
+    counts = []
+    for matrix in (Matrix(), Matrix.Translation((1e6, 0, 0)), Matrix.Scale(0.001, 4)):
+        obj = to_object(shapes.beveled_cube())
+        if matrix.to_scale()[0] == 1:
+            obj.matrix_world = matrix
+        else:
+            obj.data.transform(matrix)
+        counts.append(len(engine.remesh(obj, 800).data.polygons))
+    print("faces at the origin, far away, tiny:", counts)
+    assert all(abs(n - 800) <= 800 * 0.15 for n in counts)
+
+
+def test_target():
+    for shape in (shapes.beveled_cube, shapes.stepped_cylinder):
+        faces = len(engine.remesh(to_object(shape()), 1500).data.polygons)
+        print("asked for 1500, got", faces)
+        assert abs(faces - 1500) <= 1500 * 0.15
+
+
+def test_nothing_flipped():
+    plate = bmesh.new()
+    bmesh.ops.create_cube(plate, size=2.0)
+    bmesh.ops.scale(plate, vec=(1, 1, 0.0225), verts=plate.verts)
+    bmesh.ops.triangulate(plate, faces=plate.faces[:])
+    for name, bm in (("plate", plate), ("cube", shapes.beveled_cube()), ("step", shapes.stepped_cylinder())):
+        bad = quality.flipped(*polygons(engine.remesh(to_object(bm), 800)), bm)
+        print("flipped on the", name, bad)
+        assert bad == 0
+
+
+def test_relax():
+    bm = shapes.stepped_cylinder()
+    quad = quad_size(bm, 1500)
+    lines, cavities = ridges.find(bm, quad)
+    raw, raw_faces = engine.run(*arrays(bm), triangles=3500, ridges=lines, cavities=cavities)
+    verts, faces = engine.finish(raw, raw_faces, bm, lines, quad_size(bm, len(raw_faces)))
+    before, after = quality.square_error(raw, raw_faces), quality.square_error(verts, faces)
+    kept = [quality.ridge_coverage(*mesh, lines, quad_size(bm, len(faces))) for mesh in ((raw, raw_faces), (verts, faces))]
+    print("corner error before and after:", round(before, 1), round(after, 1), "coverage", np.round(kept, 3))
+    assert after < before and kept[1] > kept[0] - 0.04
+
+
+def test_whole_result():
+    """What the user gets: edges on the ridges, nothing flipped, no broken edges."""
+    for name, shape in (("step", shapes.stepped_cylinder), ("cube", shapes.beveled_cube)):
+        bm = shape()
+        lines, _ = ridges.find(bm, quad_size(bm, 1500))
+        verts, faces = polygons(engine.remesh(to_object(bm), 1500))
+        coverage = quality.ridge_coverage(verts, faces, lines, quad_size(bm, len(faces)))
+        bad = quality.flipped(verts, faces, bm)
+        print("whole", name, len(faces), "faces, coverage", round(coverage, 3), "flipped", bad)
+        assert coverage >= 0.90 and bad == 0 and set(edge_uses(faces).values()) == {2}
+
+
+def test_failure_is_clean():
+    obj = to_object(shapes.beveled_cube())
+    before = len(bpy.data.objects), len(bpy.data.meshes), [v.co[:] for v in obj.data.vertices]
+    try:
+        engine.remesh(obj, 3000, timeout=0.2)
+    except RuntimeError as err:
+        assert "did not finish" in str(err)
+    else:
+        raise AssertionError("expected a timeout")
+    assert before == (len(bpy.data.objects), len(bpy.data.meshes), [v.co[:] for v in obj.data.vertices])
 
 
 if __name__ == "__main__":
