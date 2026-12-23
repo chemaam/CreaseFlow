@@ -345,22 +345,33 @@ def _sharp_lines(bm, side, shortest):
 
 
 def _add_apart(lines, extra, quad):
-    """`lines` plus the parts of the `extra` ones that do not run beside them: two loops need a quad in between."""
+    """`lines` plus the parts of the `extra` ones that do not run beside them: two loops need a quad in between.
+
+    Where an extra line carries on beyond the end of another one, it is joined to that end.
+    """
     if not lines:
         return extra
     taken = np.concatenate([np.stack([line[:-1], line[1:]], 1) for line in lines])
+    tips = np.array([tip for line in lines if not np.allclose(line[0], line[-1]) for tip in (line[0], line[-1])])
+    tips = tips.reshape(-1, 3)
     result = list(lines)
     for line in extra:
-        keep = on_segments(line, taken)[1] > 0.75 * quad
-        if keep.all():
-            result.append(line)
-            continue
-        if np.allclose(line[0], line[-1]):  # open the ring where it is cut
+        closest, distance = on_segments(line, taken)
+        beyond = (np.abs(closest[:, None] - tips) < 1e-9).all(2).any(1)
+        near = distance <= 0.75 * quad
+        keep = ~near | beyond
+        if np.allclose(line[0], line[-1]) and not keep.all():  # open the ring where it is cut
             start = int(np.argmin(keep))
-            line, keep = np.roll(line[:-1], -start, 0), np.roll(keep[:-1], -start)
+            line, keep, near, closest = (np.roll(x[:-1], -start, 0) for x in (line, keep, near, closest))
         cuts = np.nonzero(np.diff(keep.astype(int)))[0] + 1
-        result += [part for part, kept in zip(np.split(line, cuts), np.split(keep, cuts))
-                   if kept[0] and len(part) > 1 and _length(part) >= SHORTEST_RIDGE * quad]
+        for run in np.split(np.arange(len(line)), cuts):
+            if not keep[run[0]]:
+                continue
+            first, last = near[run[0]], near[run[-1]]
+            part = np.concatenate([closest[run[:1]][:int(first)], line[run], closest[run[-1:]][:int(last)]])
+            part = part[np.append(True, np.abs(np.diff(part, axis=0)).max(1) > 1e-9)]
+            if len(part) > 1 and (first and last or _length(part) >= SHORTEST_RIDGE * quad):
+                result.append(part)
     return result
 
 

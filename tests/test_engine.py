@@ -196,6 +196,23 @@ def test_open_tube():
     assert {round(verts[i][2]) for i in rim} == {-2, 2}
 
 
+def test_slanted_cut_stays_clean():
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, segments=48, radius1=0.5, radius2=0.5, depth=3, cap_ends=False)
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, 0.5), plane_no=(1, 0, 1), clear_outer=True)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    verts, faces = polygons(engine.remesh(to_object(bm), 800))
+    quad = math.sqrt(math.pi * 2 / len(faces))
+    rim = [e for e, uses in edge_uses(faces).items() if uses == 1]
+    top = [verts[i] for e in rim for i in e if verts[i][2] > -1]
+    off = max(abs(v[0] + v[2] - 0.5) for v in top) / math.sqrt(2) / quad
+    length = sum(math.dist(*(verts[i] for i in e)) for e in rim)
+    wanted = math.pi + math.pi * (3 * (0.5 + math.sqrt(0.5)) - math.sqrt((1.5 + math.sqrt(0.5)) * (0.5 + 3 * math.sqrt(0.5))))
+    print("cut: farthest %.2f quads, rim length %.3f of %.3f" % (off, length, wanted))
+    assert off < 0.1, "the edge of an opening must not look bitten"
+    assert abs(length / wanted - 1) < 0.03
+
+
 def test_far_and_small():
     counts = []
     for matrix in (Matrix(), Matrix.Translation((1e6, 0, 0)), Matrix.Scale(0.001, 4)):

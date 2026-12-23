@@ -1,8 +1,9 @@
 """Remesh a real model, print how good every piece is and render original and result side by side.
+The result is also written beside the image, as a .blend.
 
 blender -b --factory-startup MODEL.blend --python tests/compare_real.py -- OBJECT FACES IMAGE.png [x,y,z,zoom ...]
 
-Each x,y,z,zoom is a view: the direction the camera is in, and how close. It does not save the .blend.
+Each x,y,z,zoom is a view: the direction the camera is in, and how close. MODEL.blend is not modified.
 """
 import os
 import sys
@@ -72,7 +73,9 @@ def picture(objects, views, path, size=1000):
             wire = o.copy()
             wire.data = o.data.copy()
             scene.collection.objects.link(wire)
-            wire.modifiers.new("wire", "WIREFRAME").thickness = extent * 0.0012 / zoom
+            modifier = wire.modifiers.new("wire", "WIREFRAME")
+            modifier.thickness = extent * 0.0012 / zoom
+            modifier.use_even_offset = False  # it shoots spikes out of very thin triangles
             wire.color, o.color = (0.02, 0.05, 0.4, 1), (0.78, 0.78, 0.78, 1)
             wire.hide_render = o.hide_render = False
             scene.render.filepath = path
@@ -102,4 +105,5 @@ print("TOTAL %d pieces (+ %d kept as they were), asked %s got %d faces, %.1f%% q
       % (len(rows), result["creaseflow_kept_pieces"], faces, len(result.data.polygons), 100 * quads,
          (table[:, 2] * table[:, 3]).sum() / max(table[:, 3].sum(), 1e-9), table[:, 4].sum(), table[:, 5].max(),
          time.time() - start), flush=True)
+bpy.data.libraries.write(os.path.splitext(path)[0] + ".blend", {source, result})  # to look at it closer
 picture([source, result], [tuple(map(float, v.split(","))) for v in views] or [(1, -1, 0.6, 1)], path)
