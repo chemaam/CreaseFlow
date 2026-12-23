@@ -14,7 +14,7 @@ tags = ["Mesh", "Modeling"]
 platforms = ["windows-x64"]
 
 [permissions]
-files = "Temporary mesh files to run QuadriFlow in a separate Blender"
+files = "Temporary mesh files to remesh in a separate process"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "/.git/", "/.gitignore", "/*.zip", "/engine/", "/docs/", "/tests/", "/.superpowers/"]

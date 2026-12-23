@@ -3,8 +3,10 @@
 
 import math
 import os
+import shutil
 import subprocess
 import tempfile
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -246,10 +248,11 @@ def _split(bm):
     return parts
 
 
-def _remesh_piece(bm, target, timeout):
-    """One connected piece, already centred and scaled to size 1."""
+def _remesh_piece(bm, target, timeout, report=lambda share: None):
+    """One connected piece, already centred and scaled to size 1. report: called with the share of it done."""
     quad = math.sqrt(sum(f.calc_area() for f in bm.faces) / target)
     ridge_lines, cavity_lines = ridges.find(bm, quad)
+    report(0.3)
     detail = ridges.fine_detail(ridge_lines, quad)
     verts = [v.co[:] for v in bm.verts]
     tris = [[v.index for v in f.verts] for f in bm.faces]
@@ -294,6 +297,7 @@ def _remesh_piece(bm, target, timeout):
         if abs(got - target) > 0.1 * target:
             triangles *= min(3.0, max(1 / 3, target / got))
             results += [r for r in pool.map(attempt, [(triangles * factor, wanted) for factor, wanted in plans]) if r]
+    report(0.7)
     # Relaxing is slow: the better half gets a few rounds, and only the best of those the whole treatment.
     results = sorted(results, key=lambda r: score(r)[0], reverse=True)[:math.ceil(len(results) / 2)]
     tries = [(result, False) for result in results]
@@ -312,19 +316,63 @@ def _remesh_piece(bm, target, timeout):
     return finished[best]
 
 
-def remesh(obj, target_faces, timeout=None):
-    """Quads with loops along the ridges of `obj`, as a new object "<name>_CreaseFlow". `obj` is not modified.
+def read(obj):
+    """What the user sees of `obj` (modifiers, shape keys and scale applied), as arrays: co, corners and sizes."""
+    seen = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = seen.to_mesh()
+    try:
+        co = np.empty(len(mesh.vertices) * 3, np.float32)
+        mesh.vertices.foreach_get("co", co)
+        corners = np.empty(len(mesh.loops), np.int32)
+        mesh.loops.foreach_get("vertex_index", corners)
+        sizes = np.empty(len(mesh.polygons), np.int32)
+        mesh.polygons.foreach_get("loop_total", sizes)
+    finally:
+        seen.to_mesh_clear()
+    # Everything but the place and the rotation of the object goes into the vertices.
+    shape = np.array(placement(obj).to_3x3().inverted() @ obj.matrix_world.to_3x3())
+    if np.linalg.det(shape) < 0:  # mirrored: turn the faces around
+        corners = np.concatenate([[], *(f[::-1] for f in np.split(corners, np.cumsum(sizes)[:-1]))]).astype(np.int32)
+    return {"co": co.reshape(-1, 3).astype(float) @ shape.T, "corners": corners, "sizes": sizes}
 
-    A piece that cannot be remeshed stays as it was; the result has their number in "creaseflow_kept_pieces".
+
+def placement(obj):
+    """The matrix of the result: the place and rotation of `obj`, without scale."""
+    place, turn, _ = obj.matrix_world.decompose()
+    return Matrix.LocRotScale(place, turn, None)
+
+
+def _load(bm, data):
+    """Fill `bm` with the arrays that `read` gives."""
+    mesh = bpy.data.meshes.new("_creaseflow")
+    try:
+        faces = np.split(data["corners"], np.cumsum(data["sizes"])[:-1]) if len(data["sizes"]) else []
+        mesh.from_pydata(data["co"].tolist(), [], [f.tolist() for f in faces])
+        bm.from_mesh(mesh)
+    finally:
+        bpy.data.meshes.remove(mesh)
+
+
+def compute(data, target_faces, timeout=None, reduce_ratio=1.0, report=lambda share, done, total: None):
+    """Quads with loops along the ridges: the same arrays as `read`, plus `kept`.
+
+    A piece that cannot be remeshed stays as it was; `kept` is how many.
     timeout: seconds allowed for each run of the engine; by default it depends on the size of the piece.
+    reduce_ratio: below 1, work from a copy decimated to this share of its faces (dense or noisy scans).
+    report: called with the share of the work done, and the pieces done and in total.
     """
+    if not np.isfinite(data["co"]).all():
+        raise RuntimeError("The mesh has vertices with broken coordinates")
+    if not len(data["sizes"]):
+        raise RuntimeError("The mesh has no surface to remesh")
     bm = bmesh.new()
     parts = []
     try:
-        bm.from_mesh(obj.data)
-        if not all(math.isfinite(x) for v in bm.verts for x in v.co):
-            raise RuntimeError("The mesh has vertices with broken coordinates")
-        size = max((max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts) for i in range(3)), default=0.0)
+        _load(bm, data)
+        if reduce_ratio < 1.0:
+            whole, bm = bm, analysis.decimate_bm(bm, reduce_ratio)
+            whole.free()
+        size = np.ptp(data["co"], axis=0).max()
         if not size > 0:
             raise RuntimeError("The mesh has no surface to remesh")
         bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=size * 1e-6)  # imported models are often split at the edges
@@ -332,18 +380,21 @@ def remesh(obj, target_faces, timeout=None):
         areas = [sum(f.calc_area() for f in part.faces) for part in parts]
         if not sum(areas) > 0:
             raise RuntimeError("The mesh has no surface to remesh")
+        targets = [max(MIN_PIECE_FACES, round(target_faces * area / sum(areas))) for area in areas]
         all_verts, all_faces, kept = [], [], 0
-        for part, area in zip(parts, areas):
+        for k, (part, area, target) in enumerate(zip(parts, areas, targets)):
+            report(sum(targets[:k]) / sum(targets), k, len(parts))
             corner = [[pick(v.co[i] for v in part.verts) for i in range(3)] for pick in (min, max)]
             center = (Vector(corner[0]) + Vector(corner[1])) / 2
             extent = max((Vector(corner[1]) - Vector(corner[0])))
             part.transform(Matrix.Scale(1 / extent, 4) @ Matrix.Translation(-center))
             part.normal_update()
-            target = max(MIN_PIECE_FACES, round(target_faces * area / sum(areas)))
             try:
                 if area < 1e-4 * extent * extent:
                     raise RuntimeError("The piece has no surface to remesh")
-                verts, faces = _remesh_piece(part, target, timeout)
+                verts, faces = _remesh_piece(
+                    part, target, timeout,
+                    lambda share: report((sum(targets[:k]) + share * target) / sum(targets), k, len(parts)))
             except RuntimeError:
                 kept += 1
                 if kept == len(parts):
@@ -353,14 +404,83 @@ def remesh(obj, target_faces, timeout=None):
             start = len(all_verts)
             all_verts += (verts * extent + np.array(center)).tolist()
             all_faces += [[i + start for i in f] for f in faces]
+        report(1.0, len(parts), len(parts))
     finally:
         bm.free()
         for part in parts:
             part.free()
-    mesh = bpy.data.meshes.new(obj.name + "_CreaseFlow")
-    mesh.from_pydata(all_verts, [], all_faces)
+    return {"co": np.array(all_verts), "corners": np.array([i for f in all_faces for i in f], np.int32),
+            "sizes": np.array([len(f) for f in all_faces], np.int32), "kept": kept}
+
+
+def build(data, name, matrix, collection):
+    """The new object "<name>_CreaseFlow" from what `compute` gives."""
+    mesh = bpy.data.meshes.new(name + "_CreaseFlow")
+    faces = np.split(data["corners"], np.cumsum(data["sizes"])[:-1])
+    mesh.from_pydata(data["co"].tolist(), [], [f.tolist() for f in faces])
     result = bpy.data.objects.new(mesh.name, mesh)
-    result["creaseflow_kept_pieces"] = kept
-    result.matrix_world = obj.matrix_world
-    obj.users_collection[0].objects.link(result)
+    result["creaseflow_kept_pieces"] = int(data["kept"])
+    result.matrix_world = matrix
+    collection.objects.link(result)
     return result
+
+
+def remesh(obj, target_faces, timeout=None):
+    """Read, compute and build in one go, waiting until it is done. `obj` is not modified."""
+    return build(compute(read(obj), target_faces, timeout), obj.name, placement(obj),
+                 (*obj.users_collection, bpy.context.scene.collection)[0])
+
+
+class Job:
+    """`compute` in a separate background Blender, so the user's one never freezes and the work can be stopped."""
+
+    def __init__(self, data, target_faces, reduce_ratio=1.0):
+        self.folder = tempfile.mkdtemp(prefix="creaseflow_job_")
+        np.savez(self._path("in.npz"), **data)
+        worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "remesh_worker.py")
+        # The engines get their folders inside this one, so nothing is left behind if they are stopped.
+        with open(self._path("log.txt"), "wb") as log:
+            self.process = subprocess.Popen(
+                [bpy.app.binary_path, "-b", "--factory-startup", "--python-exit-code", "3", "--python", worker, "--",
+                 self.folder, str(target_faces), str(reduce_ratio)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, env={**os.environ, "TEMP": self.folder, "TMP": self.folder},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _path(self, name):
+        return os.path.join(self.folder, name)
+
+    def _lines(self, start):
+        with open(self._path("log.txt"), encoding="utf-8", errors="replace") as log:
+            return [line[len(start):].strip() for line in log if line.startswith(start) and line.endswith("\n")]
+
+    def progress(self):
+        """(share of the work done, pieces done, pieces in total)"""
+        lines = self._lines("creaseflow progress:")
+        share, done, total = lines[-1].split() if lines else (0, 0, 0)
+        return float(share), int(done), int(total)
+
+    def poll(self):
+        """None while it runs, then what `compute` gives; raises RuntimeError if it failed."""
+        if self.process.poll() is None:
+            return None
+        try:
+            if self.process.returncode:
+                reasons = self._lines("creaseflow error:")
+                raise RuntimeError(reasons[-1] if reasons else f"The remesh crashed (code {self.process.returncode})")
+            with np.load(self._path("out.npz")) as data:
+                return dict(data)
+        finally:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+    def cancel(self):
+        """Stop the work, engines included, and remove its files."""
+        if self.process.poll() is None:
+            # Ending only the background Blender would leave its engines running.
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.process.pid)], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.process.wait()
+        for _ in range(20):  # Windows takes a moment to let go of the files
+            shutil.rmtree(self.folder, ignore_errors=True)
+            if not os.path.exists(self.folder):
+                break
+            time.sleep(0.1)

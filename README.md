@@ -18,40 +18,30 @@ and shown as a vertex color so you can tune the parameters visually.
 
 ## Remeshing
 
-Blender's QuadriFlow `use_preserve_sharp` does **not** read edges you mark
-as Sharp: it only receives positions and triangles and detects sharp edges
-itself with a hard-coded 60° dihedral angle. CreaseFlow therefore uses the
-crease map to *denoise* a copy of the mesh (smoothing strongly where the
-score is low, not at all where it is high), so noise falls below 60° while
-real creases stay sharp. QuadriFlow then runs on that copy and the result
-is shrink-wrapped onto the original surface, which keeps fine detail
-("Fit to original", on by default). Turn it off to shrink-wrap onto the
-denoised copy instead: smoother, but it melts fine features on organic
-shapes. The original object is never modified: the result is a new object
-named `<name>_CreaseFlow`.
+**Remallar** runs CreaseFlow's own engine, adapted from
+[AutoRemesher](https://github.com/huxingyi/autoremesher) (see
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)). It finds the ridges of
+the model, makes edge loops run along them, and uses smaller faces where
+ridges run close together. Windows x64 only for now.
 
-**Reduce mesh** works on a decimated copy (Decimate Collapse, which removes
-triangles in flat areas first and keeps edges). Scans have far more
-vertices than their shape needs, so 0.1–0.3 is much faster and also washes
-out noise: on a dense noisy test cube, analyzing a 10 % copy found 99 % of
-the creases against 87 % at full size. On a 1.6 M-triangle bust, 0.2 took
-22 s to analyze and 40 s to remesh to 20 000 quads. Do not reduce meshes that
-are already light: thin bevels get collapsed away.
+- It works on what you see: modifiers, shape keys and object scale included.
+- The original is never modified: the result is a new object named
+  `<name>_CreaseFlow`. Materials and smooth shading are not copied yet.
+- It runs in the background, so you can keep working; Esc cancels.
+- Each loose piece is remeshed on its own and gets at least about 300 faces,
+  so a model with many small pieces goes over the target count.
+- A piece that cannot be remeshed stays as it was, and the message says how many.
+- It takes from half a minute for one piece to several minutes for a model
+  with dozens of them.
 
-Known limit: real creases softer than 60° are not preserved by QuadriFlow.
-On a 45° bevel the new edges land near the crease (within a fraction of a
-quad) but zigzag instead of following it; 90° edges are followed exactly.
+**Reduce mesh** works on a decimated copy (Decimate Collapse). Scans have far
+more vertices than their shape needs, so 0.1-0.3 is much faster and also washes
+out noise. Do not reduce meshes that are already light: thin bevels get
+collapsed away.
 
-QuadriFlow refuses a mesh with even one non-manifold edge, which scans and
-AI meshes often have (a real 1.6 M-triangle scan had 33 bad edges in 2.4 M).
-Before remeshing, CreaseFlow repairs its working copy: faces on edges shared
-by 3+ faces are removed and small holes (up to 16 edges) are filled. Big
-openings are kept as boundaries.
-
-QuadriFlow itself sometimes never finishes (on a test cube it hung for 3 of
-6 seed / face-count combinations). CreaseFlow therefore runs it in a separate
-background Blender with a time limit, and retries with another seed up to 3
-times, so your Blender never freezes for good. Blender waits while it runs.
+Known limit: strong noise. On a cube whose noise is about 12 % of its edge
+length, 99 % of the 90 degree edges keep a line of edges on them; at about 30 %
+it drops to 58 %, or 79 % with Reduce mesh at 0.1.
 
 ## Status
 

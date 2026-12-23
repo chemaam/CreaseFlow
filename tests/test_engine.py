@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 from collections import Counter
 
 import bmesh
@@ -443,6 +444,119 @@ def test_unusable_models():
         else:
             raise AssertionError("expected an error")
         assert before == (len(bpy.data.objects), len(bpy.data.meshes))
+
+
+def world_points(obj):
+    seen = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    return np.array([(obj.matrix_world @ v.co)[:] for v in seen.data.vertices])
+
+
+def test_what_you_see():
+    """Modifiers and shape keys count, and stretched objects get square faces too."""
+    mirrored = to_object(shapes.sphere(3))
+    mirrored.modifiers.new("Array", "ARRAY").relative_offset_displace = (1.5, 0, 0)
+    keyed = to_object(cube())
+    keyed.shape_key_add(name="Basis")
+    key = keyed.shape_key_add(name="tall")
+    for point in key.data:
+        point.co.z *= 3
+    key.value = 1.0
+    stretched = to_object(shapes.beveled_cube())
+    stretched.scale = (6, 1, 1)
+    for obj in (mirrored, keyed, stretched):
+        bpy.context.view_layer.update()
+        result = engine.remesh(obj, 1200)
+        bpy.context.view_layer.update()
+        wanted, got = world_points(obj), world_points(result)
+        assert np.abs(np.ptp(wanted, 0) - np.ptp(got, 0)).max() < 0.05 * np.ptp(wanted, 0).max(), (np.ptp(wanted, 0), np.ptp(got, 0))
+        sides = [np.linalg.norm(got[list(p.vertices)] - np.roll(got[list(p.vertices)], 1, 0), axis=1) for p in result.data.polygons]
+        aspect = np.median([s.max() / s.min() for s in sides])
+        assert aspect < 2, aspect
+
+
+def test_placement():
+    """The result lies on the original whatever its transform, faces out, and keeps no scale of its own."""
+    parent = bpy.data.objects.new("parent", None)
+    bpy.context.scene.collection.objects.link(parent)
+    parent.scale = (3, 1, 1)
+    child, flipped = to_object(shapes.beveled_cube()), to_object(shapes.beveled_cube())
+    child.parent = parent
+    child.rotation_euler = (0.3, 0.5, 0.7)  # inside a stretched parent this shears it
+    flipped.scale, flipped.location, flipped.rotation_euler = (-1, 1, 1), (4, 5, 6), (0.2, 0, 1)
+    for obj in (child, flipped):
+        bpy.context.view_layer.update()
+        result = engine.remesh(obj, 800)
+        bpy.context.view_layer.update()
+        wanted, got = world_points(obj), world_points(result)
+        assert np.abs(wanted.min(0) - got.min(0)).max() < 0.05 and np.abs(wanted.max(0) - got.max(0)).max() < 0.05
+        assert np.allclose(result.scale, 1, atol=1e-4)
+        bm = bmesh.new()
+        bm.from_mesh(result.data)
+        assert bm.calc_volume(signed=True) > 0, "inside out"
+
+
+def test_job():
+    """The same work in another process: reports how far it is and gives the same kind of data."""
+    job = engine.Job(engine.read(to_object(shapes.beveled_cube())), 600)
+    seen = []
+    while (data := job.poll()) is None:
+        seen.append(job.progress()[0])
+        time.sleep(0.05)
+    assert len(data["sizes"]) > 300 and data["kept"] == 0
+    assert seen == sorted(seen) and max(seen) > 0
+    assert not os.path.exists(job.folder)
+
+    job = engine.Job(engine.read(to_object(bmesh.new())), 600)
+    try:
+        while job.poll() is None:
+            time.sleep(0.05)
+    except RuntimeError as err:
+        assert "no surface" in str(err), err
+    else:
+        raise AssertionError("expected an error")
+
+
+def test_reduce():
+    """The reduced copy only changes what the engine works from."""
+    bm = shapes.beveled_cube()
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    data = engine.read(to_object(bm))
+    seen, split = [], engine._split
+    engine._split = lambda bm: seen.append(len(bm.faces)) or split(bm)
+    try:
+        engine.compute(data, 600, reduce_ratio=0.5)
+        engine.compute(data, 600)
+    finally:
+        engine._split = split
+    assert 0.4 * seen[1] < seen[0] < 0.6 * seen[1], seen
+
+
+def test_job_cancel():
+    job = engine.Job(engine.read(to_object(shapes.sphere(3))), 3000)
+    for _ in range(1200):  # the engines work inside the folder of the job
+        if any(name.startswith("creaseflow_") for name in os.listdir(job.folder)):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the engine never started")
+    time.sleep(0.5)
+    job.cancel()
+    assert job.process.poll() is not None
+    assert not os.path.exists(job.folder), "Windows does not let it go while an engine is still running there"
+
+
+def test_noisy_cube():
+    """Scan-like noise (a tenth of the source edges) must not lose the 90 degree edges."""
+    bm = cube()
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=60, use_grid_fill=True)
+    bm.normal_update()
+    noise = np.random.default_rng(3).normal(0, 0.004, len(bm.verts))
+    for v, normal, amount in zip(bm.verts, [v.normal.copy() for v in bm.verts], noise):
+        v.co += normal * float(amount)
+    verts, faces = polygons(engine.remesh(to_object(bm), 2000))
+    coverage = quality.ridge_coverage(verts, faces, [np.array(e, float) for e in shapes.cube_edges()], math.sqrt(24 / len(faces)))
+    print("noisy cube", len(faces), "faces, true edges covered", round(coverage, 3))
+    assert coverage > 0.9
 
 
 def test_failure_is_clean():

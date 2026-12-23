@@ -2,12 +2,13 @@
 """CreaseFlow: crease-guided retopology for noisy hard-surface meshes."""
 
 import math
+import time
 
 import bmesh
 import bpy
-from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty
+from bpy.props import FloatProperty, IntProperty, PointerProperty
 
-from . import analysis
+from . import analysis, engine
 
 
 class CreaseFlowSettings(bpy.types.PropertyGroup):
@@ -28,22 +29,12 @@ class CreaseFlowSettings(bpy.types.PropertyGroup):
                              max=math.radians(180), subtype='ANGLE',
                              description="Ángulo propio mínimo del borde para marcarlo (elige la línea dentro de la zona)")
     target_faces: IntProperty(name="Caras objetivo", default=5000, min=10,
-                              description="Número aproximado de quads del resultado")
-    denoise_iterations: IntProperty(name="Limpieza: pasadas", default=10, min=0, max=200,
-                                    description="Pasadas de limpieza antes de QuadriFlow")
-    denoise_strength: FloatProperty(name="Limpieza: fuerza", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
-                                    description="Cuánto se suavizan las zonas planas en cada pasada")
+                              description="Número aproximado de caras del resultado. Cada pieza suelta recibe al menos unas 300")
     reduce_ratio: FloatProperty(name="Reducir malla", default=1.0, min=0.01, max=1.0, subtype='FACTOR',
                                 description="Trabaja sobre una copia reducida (Decimate) a esta fracción de caras. "
                                             "1 = sin reducir. Para escaneos de cientos de miles o millones de triángulos prueba 0.1-0.3: "
                                             "mucho más rápido y limpia ruido. En mallas ya ligeras empeora el resultado. "
                                             "Tu objeto no cambia")
-    fit_original: BoolProperty(name="Ajustar al original", default=True,
-                               description="Pega el resultado a la superficie original (conserva el detalle). "
-                                           "Desactivado: lo pega a la copia limpia (más suave, pero derrite detalles finos)")
-    timeout: IntProperty(name="Tiempo límite (s)", default=120, min=5,
-                         description="Si QuadriFlow tarda más, se detiene y se reintenta con otra semilla (3 intentos). "
-                                     "Súbelo para mallas muy grandes")
 
 
 def _mesh_object_poll(context):
@@ -82,28 +73,122 @@ class CREASEFLOW_OT_analyze(bpy.types.Operator):
         return {'FINISHED'}
 
 
+# What the engine says, for the user.
+MESSAGES = {
+    "The mesh has no surface to remesh": "El modelo no tiene superficie que remallar",
+    "The mesh has vertices with broken coordinates": "El modelo tiene vértices con coordenadas dañadas",
+    "The result does not keep the shape of the model":
+        "El resultado no conservaba la forma del modelo. Prueba con más caras objetivo",
+}
+
+
+class RemeshTask:
+    """A remesh in progress. It keeps names, not references: meanwhile the user may delete things or undo."""
+
+    def __init__(self, context):
+        obj = context.active_object
+        self.name, self.matrix = obj.name, engine.placement(obj)
+        self.collection = next((c.name for c in obj.users_collection), "")
+        self.job = engine.Job(engine.read(obj), context.scene.creaseflow.target_faces,
+                              context.scene.creaseflow.reduce_ratio)
+
+    def text(self):
+        share, done, total = self.job.progress()
+        pieces = f", pieza {min(done + 1, total)} de {total}" if total > 1 else ""
+        return f"CreaseFlow: remallando {self.name}, {share:.0%}{pieces}. Esc para cancelar"
+
+    def poll(self, context):
+        """None while it runs, then the new object, selected and active."""
+        data = self.job.poll()
+        if data is None:
+            return None
+        collection = bpy.data.collections.get(self.collection, context.scene.collection)
+        result = engine.build(data, self.name, self.matrix, collection)
+        context.view_layer.update()  # until then the view layer does not know the new object
+        if result.name in context.view_layer.objects:
+            for other in context.view_layer.objects:
+                other.select_set(other == result)
+            context.view_layer.objects.active = result
+        return result
+
+
 class CREASEFLOW_OT_remesh(bpy.types.Operator):
     bl_idname = "creaseflow.remesh"
     bl_label = "Remallar"
-    bl_description = "Limpia una copia guiada por crease_score, la remalla con QuadriFlow y crea <nombre>_CreaseFlow. El original no cambia"
+    bl_description = ("Crea <nombre>_CreaseFlow: quads con bucles sobre los filos del modelo, tal como se ve "
+                      "(con modificadores y escala). El original no cambia. Puedes seguir trabajando; Esc cancela")
     bl_options = {'REGISTER', 'UNDO'}
 
-    poll = classmethod(lambda cls, context: _mesh_object_poll(context))
+    running = False
 
-    def execute(self, context):
-        s = context.scene.creaseflow
-        obj = context.active_object
+    @classmethod
+    def poll(cls, context):
+        return _mesh_object_poll(context) and not CREASEFLOW_OT_remesh.running
+
+    @staticmethod
+    def message(result, wanted):
+        text = f"CreaseFlow: {len(result.data.polygons)} caras en {result.name} (pedidas {wanted})"
+        kept = result["creaseflow_kept_pieces"]
+        if not kept:
+            return 'INFO', text
+        return 'WARNING', f"{text}. Piezas que no se pudieron remallar y quedaron como estaban: {kept}"
+
+    def _fail(self, err):
+        text = str(err)
+        self.report({'ERROR'}, MESSAGES.get(text, f"CreaseFlow no pudo remallar: {text}"))
+        return {'CANCELLED'}
+
+    def execute(self, context):  # from a script: wait until it is done
         try:
-            result = analysis.remesh(obj, s.target_faces, s.denoise_iterations, s.denoise_strength, s.timeout,
-                                     reduce_ratio=s.reduce_ratio, fit_original=s.fit_original)
-        except (ValueError, RuntimeError) as err:
-            self.report({'ERROR'}, str(err))
-            return {'CANCELLED'}
-        obj.select_set(False)
-        result.select_set(True)
-        context.view_layer.objects.active = result
-        self.report({'INFO'}, f"CreaseFlow: {len(result.data.polygons)} quads en {result.name}")
+            task = RemeshTask(context)
+            while (result := task.poll(context)) is None:
+                time.sleep(0.1)
+        except (RuntimeError, OSError) as err:
+            return self._fail(err)
+        self.report(*self._report(result, context))
         return {'FINISHED'}
+
+    def _report(self, result, context):
+        kind, text = self.message(result, context.scene.creaseflow.target_faces)
+        return {kind}, text
+
+    def invoke(self, context, event):
+        try:
+            self._task = RemeshTask(context)
+        except (RuntimeError, OSError) as err:
+            return self._fail(err)
+        CREASEFLOW_OT_remesh.running = True
+        self._timer = context.window_manager.event_timer_add(0.25, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _end(self, context):
+        CREASEFLOW_OT_remesh.running = False
+        context.window_manager.event_timer_remove(self._timer)
+        context.workspace.status_text_set(None)
+
+    def modal(self, context, event):
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self.cancel(context)
+            self.report({'INFO'}, "CreaseFlow: remallado cancelado")
+            return {'CANCELLED'}
+        if event.type != 'TIMER' or context.mode != 'OBJECT':  # the new object waits until the user leaves edit mode
+            return {'PASS_THROUGH'}
+        try:
+            result = self._task.poll(context)
+        except (RuntimeError, OSError) as err:
+            self._end(context)
+            return self._fail(err)
+        if result is None:
+            context.workspace.status_text_set(self._task.text())
+            return {'PASS_THROUGH'}
+        self._end(context)
+        self.report(*self._report(result, context))
+        return {'FINISHED'}
+
+    def cancel(self, context):  # Blender also calls this when it closes
+        self._task.job.cancel()
+        self._end(context)
 
 
 class CREASEFLOW_PT_panel(bpy.types.Panel):
@@ -124,9 +209,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
         layout.operator(CREASEFLOW_OT_analyze.bl_idname, icon='VIEWZOOM')
 
         layout.separator()
-        col = layout.column(heading="Remallado")
-        for name in ("target_faces", "denoise_iterations", "denoise_strength", "fit_original", "timeout"):
-            col.prop(s, name)
+        layout.prop(s, "target_faces")
         layout.operator(CREASEFLOW_OT_remesh.bl_idname, icon='MOD_REMESH')
 
 
