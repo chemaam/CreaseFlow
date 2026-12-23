@@ -242,11 +242,12 @@ def _remesh_piece(bm, target, timeout):
 
     errors = []
 
-    def attempt(triangles):
+    def attempt(plan):
+        triangles, wanted = plan
         # Four run at once, and time grows with the size; a broken piece should not take long to give up on.
         limit = timeout or 30 + (triangles + len(tris) / 10) / 100
         try:
-            return run(verts, tris, triangles, ridge_lines, cavity_lines, limit, detail)
+            return run(verts, tris, triangles, ridge_lines, cavity_lines, limit, wanted)
         except RuntimeError as err:
             errors.append(err)
             return None
@@ -261,15 +262,18 @@ def _remesh_piece(bm, target, timeout):
         return value, covered < 0.5 and broken > 0.01 * len(faces)
 
     triangles = target * TRIANGLES_PER_FACE
-    factors = ATTEMPTS if triangles < MANY_TRIANGLES else ATTEMPTS[:4]
+    # Small faces on the detail leave few for the rest, which on small pieces can be worse, so those try both ways.
+    plans = [(factor, detail) for factor in ATTEMPTS[:4]]
+    if triangles < MANY_TRIANGLES:
+        plans = [(factor, wanted) for wanted in ([detail, ()] if len(detail) else [()]) for factor in ATTEMPTS]
     with ThreadPoolExecutor() as pool:
-        results = [r for r in pool.map(attempt, [triangles * factor for factor in factors]) if r]
+        results = [r for r in pool.map(attempt, [(triangles * factor, wanted) for factor, wanted in plans]) if r]
         if not results:
             raise errors[0]
         got = min((len(faces) for _, faces in results), key=lambda n: abs(n - target))
         if abs(got - target) > 0.1 * target:
             triangles *= min(3.0, max(1 / 3, target / got))
-            results += [r for r in pool.map(attempt, [triangles * factor for factor in factors]) if r]
+            results += [r for r in pool.map(attempt, [(triangles * factor, wanted) for factor, wanted in plans]) if r]
     # Relaxing is slow: the better half gets a few rounds, and only the best of those the whole treatment.
     results = sorted(results, key=lambda r: score(r)[0], reverse=True)[:math.ceil(len(results) / 2)]
     tries = [(result, False) for result in results]

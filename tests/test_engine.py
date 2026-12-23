@@ -227,6 +227,25 @@ def test_dents_are_measured():
     assert quality.distance(dented, faces.tolist(), points) > 0.1
 
 
+def test_small_pieces_try_both_sizes():
+    """On a small piece smaller faces on the detail may leave too few for the rest, so it is also tried without them."""
+    real, tried = engine.run, []
+
+    def spy(verts, tris, triangles, ridges=(), cavities=(), timeout=120, detail=()):
+        tried.append(len(detail) > 0)
+        return real(verts, tris, triangles, ridges, cavities, timeout, detail)
+
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.scale(bm, vec=(1, 1, 0.04), verts=bm.verts)
+    engine.run = spy
+    try:
+        engine.remesh(to_object(bm), 400)
+    finally:
+        engine.run = real
+    assert True in tried and False in tried, tried
+
+
 def test_open_tube():
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, segments=48, radius1=0.5, radius2=0.5, depth=3, cap_ends=False)
