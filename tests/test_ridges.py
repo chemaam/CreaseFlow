@@ -28,6 +28,16 @@ def quad_size(bm, faces):
     return math.sqrt(sum(f.calc_area() for f in bm.faces) / faces)
 
 
+def test_open_borders():
+    """Where the model ends there must be a loop, even though nothing is sharp there."""
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, segments=48, radius1=0.5, radius2=0.5, depth=3, cap_ends=False)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    found, _ = ridges.find(bm, 0.1)
+    assert len(found) == 2 and all(np.allclose(line[0], line[-1]) for line in found), len(found)
+    assert sorted(round(float(line[:, 2].mean()), 3) for line in found) == [-1.5, 1.5]
+
+
 def test_beveled_cube():
     bm = shapes.beveled_cube()
     quad = quad_size(bm, 1500)

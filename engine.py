@@ -316,8 +316,49 @@ def _remesh_piece(bm, target, timeout, report=lambda share: None):
     return finished[best]
 
 
+def _wall_modifiers(obj):
+    found = []
+    for mod in reversed(obj.modifiers):
+        if not mod.show_viewport:
+            continue
+        if mod.type != 'SOLIDIFY' or mod.vertex_group:  # the result has no vertex groups
+            break
+        found.insert(0, mod)
+    return found
+
+
+def walls(obj):
+    """The settings of the Solidify modifiers that end the stack of `obj`, for `build` to put them on the result.
+
+    Their walls are usually far thinner than a face: remeshed, the two sides cross and the border crumples.
+    """
+    # shortcut: averages the scale axes, so the thickness is approximate with a non-uniform scale.
+    scale = sum(abs(s) for s in obj.matrix_world.to_scale()) / 3
+    found = []
+    for mod in _wall_modifiers(obj):
+        settings = {p.identifier: getattr(mod, p.identifier) for p in mod.bl_rna.properties
+                    if not p.is_readonly and p.type in {'BOOLEAN', 'INT', 'FLOAT', 'ENUM', 'STRING'}}
+        settings["thickness"] *= scale
+        found.append(settings)
+    return found
+
+
 def read(obj):
-    """What the user sees of `obj` (modifiers, shape keys and scale applied), as arrays: co, corners and sizes."""
+    """What the user sees of `obj` (modifiers, shape keys and scale applied), as arrays: co, corners and sizes.
+
+    All but its `walls`.
+    """
+    hidden = _wall_modifiers(obj)
+    for mod in hidden:
+        mod.show_viewport = False
+    try:
+        return _read(obj)
+    finally:
+        for mod in hidden:
+            mod.show_viewport = True
+
+
+def _read(obj):
     seen = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     mesh = seen.to_mesh()
     try:
@@ -420,14 +461,18 @@ def compute(data, target_faces, timeout=None, reduce_ratio=1.0, clean=0.0, repor
             "sizes": np.array([len(f) for f in all_faces], np.int32), "kept": kept}
 
 
-def build(data, name, matrix, collection):
-    """The new object "<name>_CreaseFlow" from what `compute` gives."""
+def build(data, name, matrix, collection, solidify=()):
+    """The new object "<name>_CreaseFlow" from what `compute` gives. solidify: what `walls` gives."""
     mesh = bpy.data.meshes.new(name + "_CreaseFlow")
     faces = np.split(data["corners"], np.cumsum(data["sizes"])[:-1])
     mesh.from_pydata(data["co"].tolist(), [], [f.tolist() for f in faces])
     result = bpy.data.objects.new(mesh.name, mesh)
     result["creaseflow_kept_pieces"] = int(data["kept"])
     result.matrix_world = matrix
+    for settings in solidify:
+        mod = result.modifiers.new(settings["name"], 'SOLIDIFY')
+        for key, value in settings.items():
+            setattr(mod, key, value)
     collection.objects.link(result)
     return result
 
@@ -435,7 +480,7 @@ def build(data, name, matrix, collection):
 def remesh(obj, target_faces, timeout=None, clean=0.0):
     """Read, compute and build in one go, waiting until it is done. `obj` is not modified."""
     return build(compute(read(obj), target_faces, timeout, clean=clean), obj.name, placement(obj),
-                 (*obj.users_collection, bpy.context.scene.collection)[0])
+                 (*obj.users_collection, bpy.context.scene.collection)[0], walls(obj))
 
 
 class Job:

@@ -25,6 +25,9 @@ the model, makes edge loops run along them, and uses smaller faces where
 ridges run close together. Windows x64 only for now.
 
 - It works on what you see: modifiers, shape keys and object scale included.
+- A Solidify modifier at the end of the stack is not remeshed, because its wall
+  is thinner than a face: the surface is remeshed and gets the same Solidify.
+  Thin walls that are already applied still come out badly: remove one side first.
 - The original is never modified: the result is a new object named
   `<name>_CreaseFlow`. Materials and smooth shading are not copied yet.
 - It runs in the background, so you can keep working; Esc cancels.

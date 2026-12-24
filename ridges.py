@@ -341,17 +341,22 @@ def _is_rough(line, quad):
     return along[-1] > 1.05 * _length(np.stack([np.interp(steps, along, line[:, i]) for i in range(3)], 1))
 
 
-def _sharp_lines(bm, side, quad):
-    """The clean sharp edges joined into lines. side: 1 for the ones that stick out, -1 for the ones that go in."""
+def _edge_lines(bm, wanted, quad):
+    """The edges for which `wanted` is true, joined into lines, but for the rough ones."""
     graph, co = {}, {}
     for e in bm.edges:
-        if len(e.link_faces) == 2 and e.calc_face_angle_signed(0.0) * side >= SHARP:
+        if wanted(e):
             a, b = (v.index for v in e.verts)
             graph.setdefault(a, set()).add(b)
             graph.setdefault(b, set()).add(a)
             co[a], co[b] = e.verts[0].co, e.verts[1].co
     found = [np.array([co[i][:] for i in path]) for path in _walk(graph, co)]
     return [line for line in found if _length(line) >= SHORTEST_RIDGE * quad and not _is_rough(line, quad)]
+
+
+def _sharp_lines(bm, side, quad):
+    """The clean sharp edges. side: 1 for the ones that stick out, -1 for the ones that go in."""
+    return _edge_lines(bm, lambda e: len(e.link_faces) == 2 and e.calc_face_angle_signed(0.0) * side >= SHARP, quad)
 
 
 def _add_apart(lines, extra, quad):
@@ -422,8 +427,9 @@ def find(bm, quad):
     even = _even_copy(bm, 0.6 * quad)
     try:
         ridge, cavity = measure(even, quad)
-        # By importance: corners that stick out, the ridges of the map, and corners that go in where there is room.
-        found = _sharp_lines(bm, 1, quad)
+        # By importance: open borders, corners that stick out, the ridges of the map, and corners that go in where there is room.
+        found = _edge_lines(bm, lambda e: e.is_boundary, quad)
+        found = _add_apart(found, _sharp_lines(bm, 1, quad), quad)
         found = _add_apart(found, lines(even, ridge, RIDGE, SHORTEST_RIDGE * quad), quad)
         found = _add_apart(found, _sharp_lines(bm, -1, quad), quad)
         return (found,

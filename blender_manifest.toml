@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "creaseflow"
-version = "0.1.4"
+version = "0.1.5"
 name = "CreaseFlow"
 tagline = "Crease-guided retopology for noisy hard-surface meshes"
 maintainer = "chemaam"

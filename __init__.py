@@ -82,7 +82,7 @@ class RemeshTask:
 
     def __init__(self, context):
         obj = context.active_object
-        self.name, self.matrix = obj.name, engine.placement(obj)
+        self.name, self.matrix, self.walls = obj.name, engine.placement(obj), engine.walls(obj)
         self.collection = next((c.name for c in obj.users_collection), "")
         self.job = engine.Job(engine.read(obj), context.scene.creaseflow.target_faces,
                               context.scene.creaseflow.reduce_ratio, context.scene.creaseflow.clean_noise)
@@ -98,7 +98,7 @@ class RemeshTask:
         if data is None:
             return None
         collection = bpy.data.collections.get(self.collection, context.scene.collection)
-        result = engine.build(data, self.name, self.matrix, collection)
+        result = engine.build(data, self.name, self.matrix, collection, self.walls)
         context.view_layer.update()  # until then the view layer does not know the new object
         if result.name in context.view_layer.objects:
             for other in context.view_layer.objects:

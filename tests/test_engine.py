@@ -499,6 +499,36 @@ def test_placement():
         assert bm.calc_volume(signed=True) > 0, "inside out"
 
 
+def test_thin_wall():
+    """A Solidify at the end is left out of the remesh and put on the result: its wall is far thinner than a face."""
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, segments=48, radius1=1.0, radius2=1.0, depth=2.0, cap_ends=False)
+    bmesh.ops.subdivide_edges(bm, edges=[e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) > 1], cuts=20,
+                              use_grid_fill=True)
+    obj = to_object(bm)
+    obj.scale = (2, 2, 2)
+    wall = obj.modifiers.new("Wall", 'SOLIDIFY')
+    wall.thickness, wall.offset = 0.001, -1.0
+    bpy.context.view_layer.update()
+    result = engine.remesh(obj, 800)
+    assert wall.show_viewport, "the original must stay as it was"
+    copy, = result.modifiers
+    assert copy.type == 'SOLIDIFY' and abs(copy.thickness - 0.002) < 1e-6 and copy.offset == -1.0
+    verts, faces = polygons(result)
+    border = np.array([verts[list(edge)] for edge, count in edge_uses(faces).items() if count == 1])
+    print("thin wall", len(faces), "faces, border height", border[:, :, 2].min(), border[:, :, 2].max())
+    assert 650 < len(faces) < 950
+    assert np.abs(np.abs(border[:, :, 2]) - 2).max() < 0.02, "the two borders must be smooth rings"
+
+    # Not when something else depends on the wall.
+    smooth = obj.modifiers.new("Smooth", 'SUBSURF')
+    assert engine.walls(obj) == []
+    smooth.show_viewport = False
+    assert len(engine.walls(obj)) == 1
+    wall.vertex_group = obj.vertex_groups.new(name="thick").name
+    assert engine.walls(obj) == []
+
+
 def test_job():
     """The same work in another process: reports how far it is and gives the same kind of data."""
     job = engine.Job(engine.read(to_object(shapes.beveled_cube())), 600)
