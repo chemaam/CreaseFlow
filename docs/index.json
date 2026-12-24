@@ -7,7 +7,7 @@
       "id": "creaseflow",
       "name": "CreaseFlow",
       "tagline": "Crease-guided retopology for noisy hard-surface meshes",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "type": "add-on",
       "maintainer": "chemaam",
       "license": [
@@ -24,9 +24,9 @@
       "platforms": [
         "windows-x64"
       ],
-      "archive_url": "https://github.com/chemaam/CreaseFlow/releases/download/v0.1.4/creaseflow-0.1.4.zip",
-      "archive_size": 678673,
-      "archive_hash": "sha256:a2d7c13fdb28bf2c8624a0985fd5aae67e62e0bfc01532f4d2f2eb605c58b641"
+      "archive_url": "https://github.com/chemaam/CreaseFlow/releases/download/v0.1.5/creaseflow-0.1.5.zip",
+      "archive_size": 680014,
+      "archive_hash": "sha256:769966c00efa22fb57f5efd0dc29dc8f60928f0609e6712dea7ae82bdfe4009a"
     }
   ]
 }
