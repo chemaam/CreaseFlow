@@ -8,6 +8,9 @@ set(TBB_BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(TBB_BUILD_TBBMALLOC OFF CACHE BOOL "" FORCE)
 set(TBB_BUILD_TBBMALLOC_PROXY OFF CACHE BOOL "" FORCE)
 set(TBB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+# Keep the folders of whoever builds it out of the public .exe.
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" HERE)
+add_compile_options("/d1trimfile:${HERE}")
 add_subdirectory(thirdparty/tbb)
 file(GLOB CORE src/AutoRemesher/*.cpp thirdparty/isotropicremesher/*.cpp)
 add_executable(creaseflow_engine src/main.cpp ${CORE}
