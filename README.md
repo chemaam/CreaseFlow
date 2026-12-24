@@ -52,28 +52,47 @@ drone city scans) planned.
 
 ## Install
 
-**With updates (recommended).** Connect Blender to this repository once:
+If you already installed CreaseFlow from a zip, remove that copy first, because
+two copies can clash: *Edit → Preferences → Add-ons*, open **CreaseFlow** and
+press *Uninstall*.
 
-1. *Edit → Preferences → Get Extensions*. If Blender asks, allow online access.
-2. Open the *Repositories* menu at the top right, press **+** and choose *Add Remote Repository*.
+### From GitHub, with updates (recommended)
+
+You only connect Blender to this repository once:
+
+1. Go to *Edit → Preferences → Get Extensions*. If Blender asks, press
+   *Allow Online Access*.
+2. Open the *Repositories* menu at the top right, press **+** and choose
+   *Add Remote Repository*.
 3. Paste this URL, turn on *Check for Updates on Startup* and press *Create*:
 
    ```
    https://chemaam.github.io/CreaseFlow/index.json
    ```
-4. Search for **CreaseFlow** in the list and press *Install*. New versions show up there too.
+4. Search for **CreaseFlow** in the list and press *Install*.
 
-**By hand.**
+When there is a new version, press *Update* next to CreaseFlow in the same list.
+
+### From a zip, without updates
 
 1. Download the zip from the [releases page](https://github.com/chemaam/CreaseFlow/releases). Do not unzip it.
-2. In Blender: *Edit → Preferences → Get Extensions → Install from Disk*, and pick the zip.
+2. In *Edit → Preferences → Get Extensions*, open the menu with the down arrow
+   at the top right, choose *Install from Disk* and pick the zip.
 
-Then select a mesh, press **N** in the 3D view and open the **CreaseFlow** tab.
+## Use
+
+1. Select a mesh, press **N** in the 3D view and open the **CreaseFlow** tab.
+2. Set *Target Faces*.
+3. Rough scan or AI model? Raise *Clean Noise*, and compare 0 with 1. Leave it at
+   0 on clean models. For very heavy scans, lower *Reduce Mesh* to 0.1-0.3.
+4. Press *Remesh*. The result is a new object, `<name>_CreaseFlow`.
+
+## Requirements
 
 It allows installing on Blender 4.2 and later, but has only been tested in 5.2.
 Windows x64 only.
 
-To build the zip from the source:
+## Build from source
 
 ```
 blender --command extension build --source-dir path/to/CreaseFlow
