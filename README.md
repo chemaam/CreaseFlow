@@ -52,9 +52,23 @@ drone city scans) planned.
 
 ## Install
 
+**With updates (recommended).** Connect Blender to this repository once:
+
+1. *Edit → Preferences → Get Extensions*. If Blender asks, allow online access.
+2. Open the *Repositories* menu at the top right, press **+** and choose *Add Remote Repository*.
+3. Paste this URL, turn on *Check for Updates on Startup* and press *Create*:
+
+   ```
+   https://chemaam.github.io/CreaseFlow/index.json
+   ```
+4. Search for **CreaseFlow** in the list and press *Install*. New versions show up there too.
+
+**By hand.**
+
 1. Download the zip from the [releases page](https://github.com/chemaam/CreaseFlow/releases). Do not unzip it.
 2. In Blender: *Edit → Preferences → Get Extensions → Install from Disk*, and pick the zip.
-3. Select a mesh, press **N** in the 3D view and open the **CreaseFlow** tab.
+
+Then select a mesh, press **N** in the 3D view and open the **CreaseFlow** tab.
 
 It allows installing on Blender 4.2 and later, but has only been tested in 5.2.
 Windows x64 only.

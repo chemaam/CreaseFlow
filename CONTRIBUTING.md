@@ -22,4 +22,7 @@ possible a small mesh (or a screenshot of the crease map) that shows it.
   blender -b --factory-startup --python-exit-code 1 --python tests/test_engine.py
   ```
 
+- When publishing a release, update `docs/index.json` (the list Blender reads):
+  run `blender --command extension server-generate --repo-dir FOLDER` on a
+  folder that only has the new zip, and point `archive_url` to the release file.
 - By contributing you agree your code is licensed under GPL-3.0-or-later.
