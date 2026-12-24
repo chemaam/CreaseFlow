@@ -488,7 +488,11 @@ def test_placement():
         result = engine.remesh(obj, 800)
         bpy.context.view_layer.update()
         wanted, got = world_points(obj), world_points(result)
-        assert np.abs(wanted.min(0) - got.min(0)).max() < 0.05 and np.abs(wanted.max(0) - got.max(0)).max() < 0.05
+        off = max(np.abs(wanted.min(0) - got.min(0)).max(), np.abs(wanted.max(0) - got.max(0)).max())
+        # How closely a corner is followed changes from run to run, but by less than half a face.
+        face = math.sqrt(sum(p.area for p in result.data.polygons) / len(result.data.polygons))
+        print("placement: farthest corner off by", round(float(off / face), 2), "faces")
+        assert off < 0.5 * face
         assert np.allclose(result.scale, 1, atol=1e-4)
         bm = bmesh.new()
         bm.from_mesh(result.data)

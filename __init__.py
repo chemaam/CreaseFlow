@@ -12,33 +12,33 @@ from . import analysis, engine
 
 
 class CreaseFlowSettings(bpy.types.PropertyGroup):
-    rays: IntProperty(name="Rayos AO", default=32, min=4, max=512,
-                      description="Rayos por vértice para la oclusión ambiental. Más = más preciso y más lento")
-    distance: FloatProperty(name="Distancia AO", default=0.5, min=0.0001, subtype='DISTANCE',
-                            description="Hasta dónde llegan los rayos. Del tamaño de las ranuras que quieres detectar")
-    iterations: IntProperty(name="Suavizado", default=2, min=0, max=50,
-                            description="Pasadas de suavizado con los vecinos para borrar el ruido del escaneo")
-    ao_full: FloatProperty(name="AO pliegue completo", default=0.3, min=0.01, max=1.0,
-                           description="Valor de AO que ya cuenta como pliegue completo")
-    angle_full: FloatProperty(name="Ángulo pliegue completo", default=math.radians(30), min=math.radians(1),
+    rays: IntProperty(name="AO Rays", default=32, min=4, max=512,
+                      description="Rays per vertex for the ambient occlusion. More is more precise and slower")
+    distance: FloatProperty(name="AO Distance", default=0.5, min=0.0001, subtype='DISTANCE',
+                            description="How far the rays reach. About the size of the grooves you want to detect")
+    iterations: IntProperty(name="Smoothing", default=2, min=0, max=50,
+                            description="Smoothing passes over the neighbors, to remove the scan noise")
+    ao_full: FloatProperty(name="Full AO", default=0.3, min=0.01, max=1.0,
+                           description="AO value that already counts as a full crease")
+    angle_full: FloatProperty(name="Full Angle", default=math.radians(30), min=math.radians(1),
                               max=math.radians(180), subtype='ANGLE',
-                              description="Ángulo que ya cuenta como pliegue completo")
-    threshold: FloatProperty(name="Umbral Sharp", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
-                             description="crease_score mínimo para marcar un borde como Sharp")
-    min_angle: FloatProperty(name="Ángulo mínimo Sharp", default=math.radians(20), min=0.0,
+                              description="Angle that already counts as a full crease")
+    threshold: FloatProperty(name="Threshold", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
+                             description="Lowest crease_score that marks an edge as Sharp")
+    min_angle: FloatProperty(name="Min Angle", default=math.radians(20), min=0.0,
                              max=math.radians(180), subtype='ANGLE',
-                             description="Ángulo propio mínimo del borde para marcarlo (elige la línea dentro de la zona)")
-    target_faces: IntProperty(name="Caras objetivo", default=5000, min=10,
-                              description="Número aproximado de caras del resultado. Cada pieza suelta recibe al menos unas 300")
-    reduce_ratio: FloatProperty(name="Reducir malla", default=1.0, min=0.01, max=1.0, subtype='FACTOR',
-                                description="Trabaja sobre una copia reducida (Decimate) a esta fracción de caras. "
-                                            "1 = sin reducir. Para escaneos de cientos de miles o millones de triángulos prueba 0.1-0.3: "
-                                            "mucho más rápido y limpia ruido. En mallas ya ligeras empeora el resultado. "
-                                            "Tu objeto no cambia")
-    clean_noise: FloatProperty(name="Limpiar ruido", default=0.0, min=0.0, max=1.0, subtype='FACTOR',
-                               description="Alisa la superficie rugosa antes de remallar, sin redondear los filos. "
-                                           "Para escaneos y modelos de IA. En modelos limpios déjalo en 0: "
-                                           "se come los biseles finos. Tu objeto no cambia")
+                             description="Lowest angle of the edge itself to mark it (picks the line inside the crease area)")
+    target_faces: IntProperty(name="Target Faces", default=5000, min=10,
+                              description="Approximate number of faces of the result. Each loose piece gets at least about 300")
+    reduce_ratio: FloatProperty(name="Reduce Mesh", default=1.0, min=0.01, max=1.0, subtype='FACTOR',
+                                description="Work on a reduced copy (Decimate) with this share of the faces. "
+                                            "1 = not reduced. For scans of hundreds of thousands or millions of triangles try 0.1-0.3: "
+                                            "much faster, and it removes noise. On light meshes it makes the result worse. "
+                                            "Your object does not change")
+    clean_noise: FloatProperty(name="Clean Noise", default=0.0, min=0.0, max=1.0, subtype='FACTOR',
+                               description="Flatten a rough surface before remeshing, without rounding the ridges. "
+                                           "For scans and AI models. Leave it at 0 on clean models: "
+                                           "it flattens fine bevels. Your object does not change")
 
 
 def _mesh_object_poll(context):
@@ -48,8 +48,8 @@ def _mesh_object_poll(context):
 
 class CREASEFLOW_OT_analyze(bpy.types.Operator):
     bl_idname = "creaseflow.analyze"
-    bl_label = "Analizar pliegues"
-    bl_description = "Calcula crease_score (color de vértice) y marca los bordes Sharp. Reemplaza las marcas Sharp existentes"
+    bl_label = "Analyze Creases"
+    bl_description = "Compute crease_score (vertex color) and mark the Sharp edges. Replaces the existing Sharp marks"
     bl_options = {'REGISTER', 'UNDO'}
 
     poll = classmethod(lambda cls, context: _mesh_object_poll(context))
@@ -73,17 +73,8 @@ class CREASEFLOW_OT_analyze(bpy.types.Operator):
         # Show the score in the viewport: Solid shading colored by the active color attribute.
         if context.space_data and context.space_data.type == 'VIEW_3D':
             context.space_data.shading.color_type = 'VERTEX'
-        self.report({'INFO'}, f"CreaseFlow: {count} bordes marcados como Sharp")
+        self.report({'INFO'}, f"CreaseFlow: {count} edges marked as Sharp")
         return {'FINISHED'}
-
-
-# What the engine says, for the user.
-MESSAGES = {
-    "The mesh has no surface to remesh": "El modelo no tiene superficie que remallar",
-    "The mesh has vertices with broken coordinates": "El modelo tiene vértices con coordenadas dañadas",
-    "The result does not keep the shape of the model":
-        "El resultado no conservaba la forma del modelo. Prueba con más caras objetivo",
-}
 
 
 class RemeshTask:
@@ -98,8 +89,8 @@ class RemeshTask:
 
     def text(self):
         share, done, total = self.job.progress()
-        pieces = f", pieza {min(done + 1, total)} de {total}" if total > 1 else ""
-        return f"CreaseFlow: remallando {self.name}, {share:.0%}{pieces}. Esc para cancelar"
+        pieces = f", piece {min(done + 1, total)} of {total}" if total > 1 else ""
+        return f"CreaseFlow: remeshing {self.name}, {share:.0%}{pieces}. Esc to cancel"
 
     def poll(self, context):
         """None while it runs, then the new object, selected and active."""
@@ -118,9 +109,9 @@ class RemeshTask:
 
 class CREASEFLOW_OT_remesh(bpy.types.Operator):
     bl_idname = "creaseflow.remesh"
-    bl_label = "Remallar"
-    bl_description = ("Crea <nombre>_CreaseFlow: quads con bucles sobre los filos del modelo, tal como se ve "
-                      "(con modificadores y escala). El original no cambia. Puedes seguir trabajando; Esc cancela")
+    bl_label = "Remesh"
+    bl_description = ("Create <name>_CreaseFlow: quads with edge loops on the ridges of the model, as you see it "
+                      "(with modifiers and scale). The original does not change. You can keep working; Esc cancels")
     bl_options = {'REGISTER', 'UNDO'}
 
     running = False
@@ -131,15 +122,14 @@ class CREASEFLOW_OT_remesh(bpy.types.Operator):
 
     @staticmethod
     def message(result, wanted):
-        text = f"CreaseFlow: {len(result.data.polygons)} caras en {result.name} (pedidas {wanted})"
+        text = f"CreaseFlow: {len(result.data.polygons)} faces in {result.name} ({wanted} requested)"
         kept = result["creaseflow_kept_pieces"]
         if not kept:
             return 'INFO', text
-        return 'WARNING', f"{text}. Piezas que no se pudieron remallar y quedaron como estaban: {kept}"
+        return 'WARNING', f"{text}. Pieces that could not be remeshed and stay as they were: {kept}"
 
     def _fail(self, err):
-        text = str(err)
-        self.report({'ERROR'}, MESSAGES.get(text, f"CreaseFlow no pudo remallar: {text}"))
+        self.report({'ERROR'}, f"CreaseFlow could not remesh: {err}")
         return {'CANCELLED'}
 
     def execute(self, context):  # from a script: wait until it is done
@@ -174,7 +164,7 @@ class CREASEFLOW_OT_remesh(bpy.types.Operator):
     def modal(self, context, event):
         if event.type == 'ESC' and event.value == 'PRESS':
             self.cancel(context)
-            self.report({'INFO'}, "CreaseFlow: remallado cancelado")
+            self.report({'INFO'}, "CreaseFlow: remesh cancelled")
             return {'CANCELLED'}
         if event.type != 'TIMER' or context.mode != 'OBJECT':  # the new object waits until the user leaves edit mode
             return {'PASS_THROUGH'}
@@ -207,7 +197,7 @@ class CREASEFLOW_PT_panel(bpy.types.Panel):
         layout.use_property_split = True
 
         layout.prop(s, "reduce_ratio")
-        col = layout.column(heading="Detección")
+        col = layout.column(heading="Detection")
         for name in ("rays", "distance", "iterations", "ao_full", "angle_full", "threshold", "min_angle"):
             col.prop(s, name)
         layout.operator(CREASEFLOW_OT_analyze.bl_idname, icon='VIEWZOOM')

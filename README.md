@@ -18,7 +18,7 @@ and shown as a vertex color so you can tune the parameters visually.
 
 ## Remeshing
 
-**Remallar** runs CreaseFlow's own engine, adapted from
+**Remesh** runs CreaseFlow's own engine, adapted from
 [AutoRemesher](https://github.com/huxingyi/autoremesher) (see
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)). It finds the ridges of
 the model, makes edge loops run along them, and uses smaller faces where
@@ -34,12 +34,12 @@ ridges run close together. Windows x64 only for now.
 - It takes from half a minute for one piece to several minutes for a model
   with dozens of them.
 
-**Reduce mesh** works on a decimated copy (Decimate Collapse). Scans have far
+**Reduce Mesh** works on a decimated copy (Decimate Collapse). Scans have far
 more vertices than their shape needs, so 0.1-0.3 is much faster and also washes
 out noise. Do not reduce meshes that are already light: thin bevels get
 collapsed away.
 
-**Clean noise** (0-1, off by default) flattens a rough surface before
+**Clean Noise** (0-1, off by default) flattens a rough surface before
 remeshing without rounding its ridges. On a cube whose noise is about 30 % of
 its edge length, it takes the 90 degree edges that keep a line of edges on them
 from 58 % to 99 %. Leave it at 0 on clean models: it flattens fine bevels.
@@ -52,8 +52,14 @@ drone city scans) planned.
 
 ## Install
 
-Blender 4.2+: *Edit → Preferences → Get Extensions → Install from Disk*,
-pick a zip built with:
+1. Download the zip from the [releases page](https://github.com/chemaam/CreaseFlow/releases). Do not unzip it.
+2. In Blender: *Edit → Preferences → Get Extensions → Install from Disk*, and pick the zip.
+3. Select a mesh, press **N** in the 3D view and open the **CreaseFlow** tab.
+
+It allows installing on Blender 4.2 and later, but has only been tested in 5.2.
+Windows x64 only.
+
+To build the zip from the source:
 
 ```
 blender --command extension build --source-dir path/to/CreaseFlow

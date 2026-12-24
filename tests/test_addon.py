@@ -66,7 +66,7 @@ count = len(bpy.data.objects)
 try:
     bpy.ops.creaseflow.remesh()
 except RuntimeError as err:
-    assert "superficie" in str(err), err
+    assert "surface" in str(err), err
 else:
     raise AssertionError("expected an error")
 assert len(bpy.data.objects) == count

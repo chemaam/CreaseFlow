@@ -312,7 +312,7 @@ def _remesh_piece(bm, target, timeout, report=lambda share: None):
     scores.append(score(finished[-1]))
     best = max(range(len(finished)), key=lambda i: scores[i][0])
     if scores[best][1]:
-        raise RuntimeError("The result does not keep the shape of the model")
+        raise RuntimeError("The result does not keep the shape of the model. Try more target faces")
     return finished[best]
 
 
